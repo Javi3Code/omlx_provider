@@ -222,7 +222,7 @@ for the guarantees of the sync and the limits of thinking levels on OMLX.
 | Layer | Command | Needs |
 | --- | --- | --- |
 | unit | `cargo test --release` | nothing (33 tests) |
-| integration | `bash tests/run.sh` | nothing: `tests/fake_omlx.py` as upstream (49 checks) |
+| integration | `bash tests/run.sh` | the release binary built (`cargo build --release`); `tests/fake_omlx.py` as upstream (49 checks) |
 | bash + Pi sync | run by `tests/run.sh` through `bash tests/run-bash.sh` | nothing |
 | end-to-end | `bash tests/e2e-real.sh` | a live server; `--check-config` skips the server, `--no-build`, `--no-sync`, `--prompt TEXT` |
 | pre-push | `bash tests/publish-check.sh [--quiet]` | nothing; deny terms from `~/ai_suite/configs/publish/deny-terms.txt` or `OMLX_DENY_TERMS` |
