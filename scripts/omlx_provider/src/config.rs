@@ -318,7 +318,7 @@ mod tests {
     use serde_json::json;
 
     fn settings() -> Value {
-        json!({"server": {"host": "10.0.0.9", "port": 9100}, "auth": {"api_key": "from-settings"}})
+        json!({"server": {"host": "192.0.2.10", "port": 9100}, "auth": {"api_key": "from-settings"}})
     }
 
     fn decide_with(
@@ -360,7 +360,7 @@ mod tests {
     #[test]
     fn settings_are_the_last_resort() {
         let (url, url_source, key) = decide_with(None, None, None, Some(&settings()));
-        assert_eq!(url, "http://10.0.0.9:9100/v1");
+        assert_eq!(url, "http://192.0.2.10:9100/v1");
         assert_eq!(url_source, "/tmp/settings.json");
         assert_eq!(key, KeyChoice::Literal("from-settings".into(), "/tmp/settings.json".into()));
     }

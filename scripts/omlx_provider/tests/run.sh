@@ -561,6 +561,32 @@ test_init_config_dry_run_writes_nothing() {
     fi
 }
 
+test_publish_check_detects_deny_terms() {
+    local deny_present="$TMP/deny-present.txt" deny_absent="$TMP/deny-absent.txt" code
+    printf 'omlx\n' >"$deny_present"
+    printf 'zzz-not-present-anywhere-xyz\n' >"$deny_absent"
+
+    env OMLX_DENY_TERMS="$deny_present" bash "$ROOT/tests/publish-check.sh" --quiet \
+        >"$TMP/pub-present.txt" 2>&1
+    code=$?
+    if [ "$code" -eq 0 ]; then
+        fail "publish-check: detecta un deny term presente en la historia" "salio 0"
+    elif grep -q 'BLOCKER' "$TMP/pub-present.txt"; then
+        pass "publish-check: detecta un deny term presente en la historia"
+    else
+        fail "publish-check: detecta un deny term presente en la historia" "$(cat "$TMP/pub-present.txt")"
+    fi
+
+    env OMLX_DENY_TERMS="$deny_absent" bash "$ROOT/tests/publish-check.sh" --quiet \
+        >"$TMP/pub-absent.txt" 2>&1
+    code=$?
+    if [ "$code" -eq 0 ]; then
+        pass "publish-check: no inventa blockers cuando el arbol esta limpio"
+    else
+        fail "publish-check: no inventa blockers cuando el arbol esta limpio" "$(cat "$TMP/pub-absent.txt")"
+    fi
+}
+
 # ------------------------------------------------------------------ main ---
 
 printf '# omlx test suite\n'
@@ -591,6 +617,7 @@ test_e2e_check_config_runs_without_server
 test_init_config_creates_private_file
 test_init_config_is_idempotent
 test_init_config_dry_run_writes_nothing
+test_publish_check_detects_deny_terms
 test_models_table
 test_models_json
 test_models_unauthorized

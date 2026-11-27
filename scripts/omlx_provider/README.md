@@ -1,8 +1,11 @@
-# omlx_provider
+# omlx
 
 A lightweight client for a local OMLX (MLX) model server: one Rust binary with
-three subcommands, plus a thin bash layer that exposes it as shell commands and
-keeps Pi's provider list in sync with what the server is actually serving.
+four subcommands, plus an optional bash layer that exposes it as shell commands.
+
+OMLX speaks the OpenAI wire format, so `omlx serve` is the bridge for any agent or
+client — Gentle/Pi, Claude Code, opencode, aider, a raw SDK. Only the optional Pi
+adapter in `integrations/pi/` knows about one specific client.
 
 - `omlx models` — what is running right now
 - `omlx chat` — one prompt, streamed
@@ -16,25 +19,25 @@ No runtime, no daemon, no config file to maintain: one dependency (`serde_json`)
 The server already speaks the OpenAI wire format, but the key, the model ids and
 the port live in `~/.omlx/settings.json`. Copying them into every client rots as
 soon as a model is added or renamed. This project centralises that: the binary
-reads the settings file, the bash layer keeps the declarative config (Pi's
-`models.json`) regenerated from live discovery instead of hand-edited.
+resolves host, port, key and default model once, from a config file that lives
+outside your repositories.
 
 ## Install
 
 ```bash
-cd ~/workspaces/ai_suite/local_llm/scripts/omlx_provider
 cargo build --release          # -> target/release/omlx
-./tests/run.sh                 # 19 CLI checks, then the bash suite (21)
-cargo test --release           # 23 unit checks
+./tests/run.sh                 # 28 checks, no server or network needed
+cargo test --release           # 31 unit checks
 ```
 
 Source the extension from your shell rc (`~/.zshrc`) to get the commands:
 
 ```bash
-source ~/workspaces/ai_suite/local_llm/scripts/omlx_provider/bash/omlx.bash
+source /path/to/omlx/bash/omlx.bash
 ```
 
-Then: `omlx-models`, `omlx-chat "..."`, `omlx-sync`, `omlx-health`.
+Then: `omlx-models`, `omlx-chat "..."`, `omlx-health`, and `omlx-sync` when the
+Pi adapter is installed.
 
 ## Usage
 
@@ -80,7 +83,7 @@ $ omlx config
 config file:   /Users/you/ai_suite/configs/omlx/env.json
 base url:      http://127.0.0.1:8000/v1  [from /Users/you/ai_suite/configs/omlx/env.json]
 api key:       present  [from /Users/you/ai_suite/configs/omlx/env.json (~/.omlx/settings.json#/auth/api_key)]
-default model: Qwen3.6-35B-A3B-oQ4e-mtp
+default model: your-model-id
 serve port:    8010
 
 $ omlx config --json | jq -r .base_url
@@ -111,7 +114,7 @@ It never overwrites an existing file (`--force` rewrites), the directory is
 {
   "base_url": "http://127.0.0.1:8000/v1",
   "api_key_from": "~/.omlx/settings.json#/auth/api_key",
-  "model": "Qwen3.6-35B-A3B-oQ4e-mtp",
+  "model": "your-model-id",
   "serve_port": 8010
 }
 ```
@@ -149,11 +152,14 @@ tests/e2e-real.sh --no-build --no-sync --prompt "di hola"
 It exits `2` when no server is reachable, so a missing server can never be
 mistaken for a pass.
 
-## Keeping Pi in sync
+## Optional: keeping Pi (Gentle) in sync
+
+Everything above works with any OpenAI-compatible client. This adapter is the
+only Pi-aware part of the project, and it is skippable:
 
 ```bash
-omlx-sync              # rewrite providers.omlx in ~/.gentle-shell/agent/models.json
-omlx-sync --dry-run    # say what would change, write nothing
+bash integrations/pi/sync-models.sh            # rewrite providers.omlx in ~/.gentle-shell/agent/models.json
+bash integrations/pi/sync-models.sh --dry-run  # say what would change, write nothing
 ```
 
 Rules the sync follows:
@@ -187,11 +193,16 @@ src/catalog.rs   /v1/models discovery and table rendering
 src/models.rs    `omlx models`
 src/chat.rs      `omlx chat`
 src/serve.rs     `omlx serve`
+src/config_cmd.rs `omlx config`: where each setting came from
 bash/omlx.bash       shell functions
-bash/sync-models.sh  discovery -> models.json (bash + python3 merge)
-bash/merge_models.py merge logic for the above
+bash/init-config.sh  create the machine-local config
+integrations/pi/sync-models.sh   Pi adapter: discovery -> models.json
+integrations/pi/merge_models.py  merge logic for the adapter
 tests/fake_omlx.py   fake upstream used by the integration suite
-tests/run.sh         integration suite
+tests/run.sh         suite: no server, no network
+tests/run-bash.sh    shell-layer checks (invoked by run.sh)
+tests/e2e-real.sh    the real thing, needs a live server
+tests/e2e-real.sh --check-config   validates config only, no server
 ```
 
 Bash code targets bash 3.2 (the `/bin/bash` macOS ships) and is also sourceable

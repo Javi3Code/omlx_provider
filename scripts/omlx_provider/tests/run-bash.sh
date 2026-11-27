@@ -90,11 +90,11 @@ make_models_json() {
     cat >"$TMP/pi/models.json" <<'JSON'
 {
   "providers": {
-    "nan": {
-      "name": "nan",
+    "other-provider": {
+      "name": "other-provider",
       "baseUrl": "https://example.invalid/v1",
       "api": "openai-completions",
-      "models": [{"id": "deepseek-v4-pro", "name": "DeepSeek V4 Pro"}]
+      "models": [{"id": "some-model", "name": "Some Model"}]
     },
     "omlx": {
       "name": "oMLX (local)",
@@ -103,7 +103,7 @@ make_models_json() {
       "models": [{"id": "stale-model", "name": "stale"}]
     }
   },
-  "review-risk": {"model": "nan/deepseek-v4-pro"}
+  "review-risk": {"model": "other-provider/some-model"}
 }
 JSON
 }
@@ -111,7 +111,7 @@ JSON
 run_sync() {
     env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
         OMLX_PI_MODELS_PATH="$TMP/pi/models.json" OMLX_BIN="$BIN" \
-        bash "$ROOT/bash/sync-models.sh" "$@"
+        bash "$ROOT/integrations/pi/sync-models.sh" "$@"
 }
 
 test_sync_updates_provider() {
@@ -131,8 +131,8 @@ ids = [m["id"] for m in providers["omlx"]["models"]]
 assert ids == ["fake-small", "fake-vision"], ids
 assert providers["omlx"]["baseUrl"] == sys.argv[2], providers["omlx"]["baseUrl"]
 assert providers["omlx"]["api"] == "openai-completions"
-assert "nan" in providers, "foreign provider dropped"
-assert data["review-risk"]["model"] == "nan/deepseek-v4-pro", "foreign keys dropped"
+assert "other-provider" in providers, "foreign provider dropped"
+assert data["review-risk"]["model"] == "other-provider/some-model", "foreign keys dropped"
 assert providers["omlx"]["models"][1]["input"] == ["text", "image"], "vision model input"
 PY
     then
@@ -294,11 +294,11 @@ SH
 
     env PATH="$shimdir:$PATH" MKTEMP_LOG="$logfile" OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
         OMLX_PI_MODELS_PATH="$TMP/pi/models.json" OMLX_BIN="$BIN" \
-        bash "$ROOT/bash/sync-models.sh" >/dev/null 2>&1
+        bash "$ROOT/integrations/pi/sync-models.sh" >/dev/null 2>&1
 
     env PATH="$shimdir:$PATH" MKTEMP_LOG="$logfile" OMLX_BASE_URL="http://127.0.0.1:1/v1" OMLX_API_KEY="testkey" \
         OMLX_PI_MODELS_PATH="$TMP/pi/models.json" OMLX_BIN="$BIN" \
-        bash "$ROOT/bash/sync-models.sh" >/dev/null 2>&1
+        bash "$ROOT/integrations/pi/sync-models.sh" >/dev/null 2>&1
 
     if [ ! -s "$logfile" ]; then
         fail "sync: removes its scratch file on success and on failure" \
@@ -370,7 +370,7 @@ test_sync_empty_discovery_refuses() {
     before=$(shasum "$TMP/pi/models.json" | cut -d' ' -f1)
     env OMLX_BASE_URL="http://127.0.0.1:$EMPTY_PORT/v1" OMLX_API_KEY="testkey" \
         OMLX_PI_MODELS_PATH="$TMP/pi/models.json" OMLX_BIN="$BIN" \
-        bash "$ROOT/bash/sync-models.sh" >/dev/null 2>"$TMP/err"
+        bash "$ROOT/integrations/pi/sync-models.sh" >/dev/null 2>"$TMP/err"
     code=$?
     after=$(shasum "$TMP/pi/models.json" | cut -d' ' -f1)
     kill "$EMPTY_FAKE_PID" 2>/dev/null

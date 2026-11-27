@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# sync-models.sh — keep the `omlx` provider block in Pi's models.json honest.
+# sync-models.sh — Pi / Gentle adapter: keep the `omlx` provider block in Pi's
+# models.json honest. This is the only part of the project that knows about Pi;
+# the omlx binary itself works with any OpenAI-compatible client.
 #
 # Reads the models the local server is actually serving (via `omlx models --json`)
 # and rewrites only the `providers.omlx` entry: other providers keep their values
@@ -8,7 +10,7 @@
 # backed up, the write is atomic, and the original mode is kept.
 #
 # Usage:
-#     bash/sync-models.sh [--dry-run]
+#     bash integrations/pi/sync-models.sh [--dry-run]
 #
 # Environment:
 #     OMLX_PI_MODELS_PATH   file to update (default ~/.gentle-shell/agent/models.json)
@@ -17,8 +19,8 @@
 #     OMLX_SETTINGS_PATH    settings file used for that derivation
 set -uo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
-MERGER="$ROOT/bash/merge_models.py"
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+MERGER="$ROOT/integrations/pi/merge_models.py"
 DRY_RUN=0
 
 # Scratch file shared with the EXIT trap: it must outlive main(), because a
@@ -35,7 +37,7 @@ trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
 usage() {
-    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 for argument in "$@"; do

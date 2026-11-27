@@ -6,3 +6,6 @@ __pycache__/
 # They live in ~/ai_suite/configs/<component>/env.json (see README).
 env.local.json
 *.secret.json
+
+# Internal engineering log: kept on disk, never published.
+odd/

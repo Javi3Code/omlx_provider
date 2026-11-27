@@ -2,7 +2,7 @@
 # omlx — bash extension on top of the omlx binary.
 #
 # Source it from your shell rc:
-#     source /Users/javitxy/workspaces/ai_suite/local_llm/scripts/omlx_provider/bash/omlx.bash
+#     source /path/to/omlx/bash/omlx.bash
 #
 # It adds no magic: every function delegates to the binary or to sync-models.sh.
 # Bash 3.2 compatible (macOS /bin/bash), also sourceable from zsh.
@@ -57,8 +57,15 @@ omlx-chat() {
 }
 
 # Refresh the omlx provider block in Pi's models.json from live discovery.
+# Optional adapter: only present when the Pi integration is installed.
 omlx-sync() {
-    bash "$OMLX_PROVIDER_ROOT/bash/sync-models.sh" "$@"
+    local adapter="$OMLX_PROVIDER_ROOT/integrations/pi/sync-models.sh"
+    if [ ! -f "$adapter" ]; then
+        printf 'omlx-sync: the Pi adapter is not installed (%s)\n' "$adapter" >&2
+        printf 'omlx-sync: everything else works with any OpenAI client via `omlx serve`\n' >&2
+        return 127
+    fi
+    bash "$adapter" "$@"
 }
 
 omlx-health() {

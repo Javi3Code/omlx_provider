@@ -291,7 +291,9 @@ wait "$SERVE_PID" 2>/dev/null
 
 if [ "$DO_SYNC" -eq 1 ]; then
     say "sync contra el models.json real (dry-run)"
-    if bash "$ROOT/bash/sync-models.sh" --dry-run >"$TMP/sync.txt" 2>"$TMP/sync.err"; then
+    if [ ! -f "$ROOT/integrations/pi/sync-models.sh" ]; then
+        skip "sync dry-run (el adaptador de Pi no esta instalado)"
+    elif bash "$ROOT/integrations/pi/sync-models.sh" --dry-run >"$TMP/sync.txt" 2>"$TMP/sync.err"; then
         if [ -s "$TMP/sync.err" ]; then
             fail "sync --dry-run sin ruido en stderr" "$(cat "$TMP/sync.err")"
         else
