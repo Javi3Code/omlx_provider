@@ -6,18 +6,21 @@ use crate::catalog;
 use crate::config;
 
 const USAGE: &str = "\
-usage: omlx-client models [--json]
+usage: omlx-client models [flags]
 
 flags:
-    --json   print the upstream model objects as JSON (for scripts)
+    --status   add loaded state and real size (needs /models/status)
+    --json     print JSON (for scripts); with --status the two are merged
     -h, --help
 ";
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut as_json = false;
+    let mut with_status = false;
     for arg in args {
         match arg.as_str() {
             "--json" => as_json = true,
+            "--status" => with_status = true,
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return Ok(());
@@ -29,7 +32,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     let config = config::resolve()?;
-    let models = catalog::fetch(&config)?;
+    let mut models = catalog::fetch(&config)?;
+    let status = if with_status { Some(catalog::status(&config)?) } else { None };
+
+    if let Some(status) = &status {
+        for model in models.iter_mut() {
+            let id = model.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            if let Some(entry) = status
+                .iter()
+                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            {
+                if let Some(object) = model.as_object_mut() {
+                    for key in ["loaded", "actual_size", "resident_estimated_size", "pinned"] {
+                        if let Some(value) = entry.get(key) {
+                            object.insert(key.to_string(), value.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if as_json {
         let array = Value::Array(models);
@@ -42,6 +64,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if models.is_empty() {
         eprintln!("omlx-client: no models reported by {}", config.base_url);
     }
-    print!("{}", catalog::table(&models));
+    if status.is_some() {
+        print!("{}", catalog::table_with_status(&models));
+    } else {
+        print!("{}", catalog::table(&models));
+    }
     Ok(())
 }

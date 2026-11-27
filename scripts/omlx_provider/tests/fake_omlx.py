@@ -137,8 +137,65 @@ class Handler(BaseHTTPRequestHandler):
         "dropped_requests": 0,
     }
 
+    MODELS_STATUS = {
+        "model_count": 2,
+        "loaded_count": 1,
+        "models": [
+            {"id": "fake-small", "loaded": True, "actual_size": 2147483648, "pinned": False},
+            {"id": "fake-vision", "loaded": False, "actual_size": 4294967296, "pinned": False},
+        ],
+    }
+    OQ_MODELS = {
+        "models": [],
+        "all_models": [
+            {
+                "name": "fake-small",
+                "size": 22134045633,
+                "size_formatted": "20.6 GB",
+                "model_type": "qwen3_5_moe",
+                "is_quantized": True,
+                "oqh_supported": True,
+                "oqh_max_level": 4,
+            }
+        ],
+    }
+    OPTIMAL = {
+        "found": True,
+        "model_name": "fake-small",
+        "device": {"chip_name": "M5", "chip_variant": "Max", "memory_gb": 128},
+        "context_length": 4096,
+        "by_pp": [
+            {
+                "quantization": "4bit",
+                "pp_tps": 6846.5,
+                "tg_tps": 168.7,
+                "context_profile": "code_python",
+                "omlx_version": "0.7.3",
+                "benchmark_url": "https://example.invalid/bench/1",
+            }
+        ],
+    }
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if path == API_PREFIX + "/models/status":
+            if not self._authorized():
+                self._send_unauthorized()
+                return
+            self._send_json(200, self.MODELS_STATUS)
+            return
+        if path == "/admin/api/oq/models":
+            if not self._authorized():
+                self._send_unauthorized()
+                return
+            self._send_json(200, self.OQ_MODELS)
+            return
+        if path.startswith("/admin/api/models/") and path.endswith("/settings/optimal"):
+            if not self._authorized():
+                self._send_unauthorized()
+                return
+            self._send_json(200, self.OPTIMAL)
+            return
         if path == "/admin/api/stats":
             if not self._authorized():
                 self._send_unauthorized()

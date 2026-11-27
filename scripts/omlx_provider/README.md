@@ -4,6 +4,8 @@
 
 <h1 align="center">omlx_provider</h1>
 
+<p align="center">🌹 <em>a wink to <a href="https://github.com/Gentleman-Programming/gentle-shell">Gentle Shell</a> — the rose is theirs</em></p>
+
 <p align="center">
 What the OMLX CLI does not do: prompt from the terminal with real reasoning control,<br>
 see the numbers, and keep an agent's provider list in sync.<br>
@@ -33,9 +35,10 @@ server's own CLI on `PATH`.
 | Command | What it does |
 | --- | --- |
 | `omlx-client chat "<prompt>"` | one prompt, streamed · `--stats` prints tokens, tok/s and ttft |
-| `omlx-client models [--json]` | what the server is serving |
+| `omlx-client models [--status] [--json]` | what the server is serving · `--status` adds loaded state and real size |
 | `omlx-client config [--json] [--show-key]` | which layer supplied each setting · key redacted |
 | `omlx-client stats` | requests, tokens, cache hit rate and average throughput from the server |
+| `omlx-client quant [--optimal MODEL]` | weight size, type and quantization; `--optimal` gives what the server would pick for your chip, from community benchmarks |
 | `omlx-client doctor` | check config, key, server, endpoints and Pi wiring · `--json` for agents |
 
 Reasoning and sampling, passed through to OMLX's own parameters:
@@ -46,6 +49,14 @@ omlx-client chat --reasoning-effort high --thinking-budget 512 "think this throu
 omlx-client chat --max-tokens 200 --temperature 0.2 --top-p 0.9 --seed 7 \
   --stop END "deterministic-ish"
 omlx-client chat --stats --json "raw response, plus the numbers on stderr"
+```
+
+Weights and tuning, straight from the server's own inventory:
+
+```bash
+omlx-client quant                          # size, type, quantized?, OQH support
+omlx-client quant --optimal my-model       # chip, quantization, pp/tg tok/s, benchmark link
+omlx-client models --status                # which models are loaded, and how much they cost
 ```
 
 Optional shell commands: `source bash/omlx.bash` → `omlx-models`, `omlx-chat`,
@@ -121,8 +132,8 @@ layer won, without the key unless you pass `--show-key`.
 
 | Layer | Command | Needs |
 | --- | --- | --- |
-| unit | `cargo test --release` | nothing (32 tests) |
-| integration | `./tests/run.sh` | nothing: fake upstream (37 checks) |
+| unit | `cargo test --release` | nothing (35 tests) |
+| integration | `./tests/run.sh` | nothing: fake upstream (41 checks) |
 | end-to-end | `./tests/e2e-real.sh` | a live server (`--check-config` needs none) |
 | pre-push | `bash tests/publish-check.sh` | nothing |
 

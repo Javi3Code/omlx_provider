@@ -9,6 +9,7 @@ mod config_cmd;
 mod doctor;
 mod http;
 mod models;
+mod quant;
 mod stats;
 mod sse;
 
@@ -21,7 +22,8 @@ omlx — lightweight client for a local OMLX server
 
 usage:
     omlx-client chat [--model ID] [--system TEXT] [--no-stream] [--json] <prompt...>
-    omlx-client models [--json]
+    omlx-client models [--status] [--json]
+    omlx-client quant [--optimal MODEL] [--json]
     omlx-client stats [--json] [--usage]
     omlx-client config [--json] [--show-key]
     omlx-client doctor [--json]
@@ -55,6 +57,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
     let rest = &args[1..];
     match command {
         "models" => models::run(rest),
+        "quant" => quant::run(rest),
         "stats" => stats::run(rest),
         "chat" => chat::run(rest),
         "config" => config_cmd::run(rest),

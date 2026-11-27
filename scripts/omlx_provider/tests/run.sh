@@ -435,6 +435,55 @@ assert "config" in names and "server" in names and "pi" in names, names' 2>"$TMP
     fi
 }
 
+test_models_status_adds_loaded_and_size() {
+    local out code
+    out=$(cli models --status 2>&1)
+    code=$?
+    if [ "$code" -ne 0 ]; then
+        fail "models --status: adds loaded state and size" "exit $code: $out"
+    elif printf '%s' "$out" | grep -q 'LOADED' && printf '%s' "$out" | grep -q 'yes' \
+        && printf '%s' "$out" | grep -q '2.0 GB'; then
+        pass "models --status: adds loaded state and size"
+    else
+        fail "models --status: adds loaded state and size" "$out"
+    fi
+}
+
+test_models_status_json_merges() {
+    if cli models --status --json 2>/dev/null | python3 -c 'import json,sys
+data = json.load(sys.stdin)
+by_id = {m["id"]: m for m in data}
+assert by_id["fake-small"]["loaded"] is True, by_id["fake-small"]
+assert by_id["fake-small"]["actual_size"] == 2147483648, by_id["fake-small"]
+assert by_id["fake-vision"]["loaded"] is False, by_id["fake-vision"]' 2>"$TMP/err"; then
+        pass "models --status --json: merges both payloads"
+    else
+        fail "models --status --json: merges both payloads" "$(cat "$TMP/err")"
+    fi
+}
+
+test_quant_lists_inventory() {
+    local out
+    out=$(cli quant 2>&1)
+    if printf '%s' "$out" | grep -q 'fake-small' && printf '%s' "$out" | grep -q '20.6 GB' \
+        && printf '%s' "$out" | grep -q 'yes'; then
+        pass "quant: lists size, type and quantization"
+    else
+        fail "quant: lists size, type and quantization" "$out"
+    fi
+}
+
+test_quant_optimal_shows_device_and_benchmarks() {
+    local out
+    out=$(cli quant --optimal fake-small 2>&1)
+    if printf '%s' "$out" | grep -q 'M5 Max' && printf '%s' "$out" | grep -q '4bit' \
+        && printf '%s' "$out" | grep -q '168.7'; then
+        pass "quant --optimal: device, quantization and throughput"
+    else
+        fail "quant --optimal: device, quantization and throughput" "$out"
+    fi
+}
+
 # ------------------------------------------------------------------ chat ---
 
 test_chat_streams_text() {
@@ -726,6 +775,10 @@ test_models_unauthorized
 test_stats_prints_counters
 test_stats_json_includes_usage
 test_stats_unknown_flag
+test_models_status_adds_loaded_and_size
+test_models_status_json_merges
+test_quant_lists_inventory
+test_quant_optimal_shows_device_and_benchmarks
 test_doctor_reports_healthy
 test_doctor_fails_when_server_is_down
 test_doctor_json_is_machine_readable
