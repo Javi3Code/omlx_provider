@@ -6,7 +6,7 @@
 
 <p align="center">
 A tiny client and OpenAI-compatible proxy for a local OMLX model server.<br>
-One binary, one dependency, no runtime.
+One binary · one direct dependency (`serde_json`) · six crates compiled · no runtime
 </p>
 
 ```bash
