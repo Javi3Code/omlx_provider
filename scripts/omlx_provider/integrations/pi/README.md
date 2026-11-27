@@ -1,0 +1,58 @@
+# integrations/pi — Pi / Gentle adapter
+
+Pi (and Gentle, which runs on top of it) keeps its provider list in a JSON file,
+`~/.gentle-shell/agent/models.json`. This adapter regenerates only the `omlx`
+provider block of that file from what the server is actually serving, so the list
+never rots when a model is added or renamed.
+
+It is the only Pi-aware code in the repository. Everything else works with any
+OpenAI-compatible client through `omlx serve`.
+
+## Use it
+
+```bash
+bash integrations/pi/sync-models.sh --dry-run   # report, write nothing
+bash integrations/pi/sync-models.sh             # update the provider block
+```
+
+From a shell with `bash/omlx.bash` sourced, that is `omlx-sync`.
+
+## What it guarantees
+
+- only `providers.omlx` is rewritten; other providers and top-level keys keep
+  their values and key order, and unknown fields inside the block are carried over
+- curated fields of a model that still exists (`name`, or anything hand-written)
+  are kept, in their original position
+- a byte-identical result means no write at all, so repeated runs are no-ops
+- an empty discovery is refused rather than allowed to wipe the model list
+  (`--allow-empty` overrides)
+- the previous file is copied to `models.json.bak.<timestamp>-<microseconds>`
+  before a write, with a unique name per change; a failed backup aborts first
+- the write is atomic (`mkstemp` + `fsync` + `os.replace`), keeps the original
+  file mode, and follows a symlinked target instead of replacing the link
+- `apiKey` stays the dynamic lookup the file already had, so the key never lands
+  in it in plain text
+
+## Configuration
+
+| Variable | Meaning |
+| --- | --- |
+| `OMLX_BASE_URL` / `OMLX_API_KEY` | explicit overrides, as everywhere else |
+| `OMLX_PI_MODELS_PATH` | file to update (default `~/.gentle-shell/agent/models.json`) |
+| `OMLX_BIN` | the `omlx` binary (default: this checkout's release build) |
+
+The base URL recorded in the provider comes from the same resolution the binary
+uses: environment, then `~/ai_suite/configs/omlx/env.json`, then
+`~/.omlx/settings.json`.
+
+## Tests
+
+`tests/run-bash.sh` covers this adapter: provider isolation, curated-name
+preservation, no-op idempotence, unique backups, mode and symlink handling,
+refusal on empty discovery, cleanup on failure and on interrupts, and a silent
+stderr on success. It runs with no server and no network.
+
+## Adding another integration
+
+Give it a directory here only if the client owns a config file that has to be
+kept in sync. Otherwise point the client at `omlx serve` and skip the code.

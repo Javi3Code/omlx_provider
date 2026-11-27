@@ -1,15 +1,28 @@
-# omlx
+# omlx_provider
 
-A lightweight client for a local OMLX (MLX) model server: one Rust binary with
-four subcommands, plus an optional bash layer that exposes it as shell commands.
+The local-model provider for OMLX: one Rust binary called `omlx` with four
+subcommands, a bash layer that exposes it as shell commands, and integrations
+that plug it into specific agents.
 
 OMLX speaks the OpenAI wire format, so `omlx serve` is the bridge for any agent or
-client — Gentle/Pi, Claude Code, opencode, aider, a raw SDK. Only the optional Pi
-adapter in `integrations/pi/` knows about one specific client.
+client — Gentle/Pi, Claude Code, opencode, aider, a raw SDK. Only the integrations
+directory knows about specific clients.
 
 - `omlx models` — what is running right now
 - `omlx chat` — one prompt, streamed
 - `omlx serve` — OpenAI-compatible front door that injects the API key
+- `omlx config` — which configuration layer won, and where each value came from
+
+## Integrations
+
+| Integration | What it plugs into | Status |
+| --- | --- | --- |
+| [`integrations/pi/`](integrations/pi/) | Pi / Gentle: keeps `providers.omlx` in `models.json` regenerated from live discovery | included |
+
+Adding another one does not touch the binary: most agents only need a base URL,
+and `omlx serve` already gives them one with the key injected. An integration is
+worth its own directory only when the client keeps a config file of its own, as
+Pi does.
 
 No runtime, no daemon, no config file to maintain: one dependency (`serde_json`),
 ~400 KB binary, everything local over loopback HTTP.
