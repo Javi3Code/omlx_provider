@@ -134,7 +134,12 @@ class Handler(BaseHTTPRequestHandler):
     }
     ADMIN_USAGE = {
         "range": "today",
-        "totals": {"requests": 92, "prompt_tokens": 2727969, "completion_tokens": 48073},
+        "totals": {
+            "requests": 92,
+            "prompt_tokens": 2727969,
+            "completion_tokens": 48073,
+            "cached_tokens": 2654995,
+        },
         "dropped_requests": 0,
     }
 

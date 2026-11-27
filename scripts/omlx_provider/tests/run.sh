@@ -392,10 +392,10 @@ assert data["usage"]["totals"]["requests"] == 92, data["usage"]' 2>"$TMP/err"; t
 test_stats_range_window() {
     local out
     out=$(cli stats --range 7d 2>&1)
-    if printf '%s' "$out" | grep -q 'usage (7d)'; then
-        pass "stats --range: asks for a window the server accepts"
+    if printf '%s' "$out" | grep -q 'usage (7d)' && printf '%s' "$out" | grep -q 'cached    2654995 (97%)'; then
+        pass "stats --range: asks for a window the server accepts, cache included"
     else
-        fail "stats --range: asks for a window the server accepts" "$out"
+        fail "stats --range: asks for a window the server accepts, cache included" "$out"
     fi
 }
 

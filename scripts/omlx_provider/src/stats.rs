@@ -191,6 +191,10 @@ fn render(stats: &Value, usage: Option<&Value>) {
         let _ = writeln!(out, "  requests  {requests:.0}");
         let _ = writeln!(out, "  prompt    {prompt:.0}");
         let _ = writeln!(out, "  output    {completion:.0}");
+        if let Some(cached) = number(usage, "/totals/cached_tokens") {
+            let hit = if prompt > 0.0 { cached / prompt * 100.0 } else { 0.0 };
+            let _ = writeln!(out, "  cached    {cached:.0} ({hit:.0}%)");
+        }
         if let Some(dropped) = number(usage, "/dropped_requests") {
             if dropped > 0.0 {
                 let _ = writeln!(out, "  dropped   {dropped:.0}");
