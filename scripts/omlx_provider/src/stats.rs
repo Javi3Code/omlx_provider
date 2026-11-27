@@ -80,6 +80,9 @@ fn number(stats: &Value, pointer: &str) -> Option<f64> {
     stats.pointer(pointer).and_then(Value::as_f64)
 }
 
+/// Print the human-readable stats report to stdout: request and token counters,
+/// cache hit rate, uptime, and then the usage window when `usage` is given.
+/// Fields the server omits print as `n/a`.
 fn render(stats: &Value, usage: Option<&Value>) {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -135,6 +138,8 @@ fn render(stats: &Value, usage: Option<&Value>) {
     let _ = out.flush();
 }
 
+/// Format a duration in seconds as a short human form, e.g. `45s`, `2m`, or
+/// `3h 11m`; negative input is treated as zero.
 fn human_duration(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
     let hours = total / 3600;

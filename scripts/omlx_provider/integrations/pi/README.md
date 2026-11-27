@@ -74,6 +74,27 @@ server exposes no authoritative sampling profile to copy, so the sync does not
 emit them: set them by hand if you want that behaviour, instead of inheriting
 numbers this adapter invented.
 
+## The doc subagent
+
+`bash/install.sh` also installs `agents/omlx-docs.md` into
+`~/.gentle-shell/agent/agents/` and routes it in `models.json`:
+
+```json
+"omlx-docs": { "model": "omlx/<first served model>", "thinking": "low" }
+```
+
+It writes and updates documentation — README sections, module docs, docstrings —
+on the local model, so the cost is electricity instead of tokens. Its prompt is
+mostly prohibitions, because that is what makes a doc agent useful: never invent a
+flag, never restructure code, never touch tests, always grep a command before
+writing it down.
+
+Delegate to it by name (`omlx-docs`) with a bounded task and an
+`## Allowed edit surfaces` line. It is a writer, so it needs both. It appears in
+the harness immediately after install, no restart.
+
+Uninstall removes the agent file and its routing key, leaving other agents alone.
+
 ## Configuration
 
 | Variable | Meaning |

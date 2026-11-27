@@ -14,6 +14,9 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PREFIX="${OMLX_INSTALL_PREFIX:-$HOME/.local/bin}"
 RC_FILE="${OMLX_RC_FILE:-$HOME/.zshrc}"
+GENTLE_DIR="${OMLX_GENTLE_DIR:-$HOME/.gentle-shell}"
+AGENT_NAME="omlx-docs"
+AGENT_SOURCE="$ROOT/integrations/pi/agents/$AGENT_NAME.md"
 EXTENSION="$ROOT/bash/omlx.bash"
 BLOCK_BEGIN="# >>> omlx-client >>>"
 BLOCK_END="# <<< omlx-client <<<"
@@ -91,6 +94,30 @@ with open(path, "w", encoding="utf-8") as handle:
 PY
         did "removed the omlx-client block from $RC_FILE"
     fi
+    if [ -f "$GENTLE_DIR/agent/agents/$AGENT_NAME.md" ]; then
+        rm -f "$GENTLE_DIR/agent/agents/$AGENT_NAME.md" && did "removed the $AGENT_NAME subagent"
+    fi
+    if [ -f "$GENTLE_DIR/agent/models.json" ]; then
+        python3 - "$GENTLE_DIR/agent/models.json" "$AGENT_NAME" <<'PY2'
+import json
+import os
+import sys
+
+path, agent = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as handle:
+    data = json.load(handle)
+if agent in data:
+    del data[agent]
+    mode = os.stat(path).st_mode & 0o777
+    temporary = path + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2, ensure_ascii=False)
+        handle.write("\n")
+    os.chmod(temporary, mode)
+    os.replace(temporary, path)
+    print("install: removed the %s routing" % agent)
+PY2
+    fi
     say "install: uninstalled (your config in ~/ai_suite was left alone)"
     exit 0
 fi
@@ -164,10 +191,62 @@ wire_rc() {
 
 wire_rc
 
+# ------------------------------------------------------------- subagent ---
+
+wire_agent() {
+    if [ ! -d "$GENTLE_DIR/agent/agents" ]; then
+        say "install: no Gentle install at $GENTLE_DIR; skipped the $AGENT_NAME subagent"
+        return
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        would "copy $AGENT_NAME into $GENTLE_DIR/agent/agents"
+        would "route $AGENT_NAME to the omlx provider in models.json"
+        return
+    fi
+    install -m 644 "$AGENT_SOURCE" "$GENTLE_DIR/agent/agents/$AGENT_NAME.md" \
+        && did "installed the $AGENT_NAME subagent"
+
+    local models="$GENTLE_DIR/agent/models.json"
+    [ -f "$models" ] || { say "install: no models.json; skipped routing"; return; }
+    python3 - "$models" "$AGENT_NAME" <<'PY2'
+import json
+import os
+import sys
+
+path, agent = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as handle:
+    data = json.load(handle)
+
+if agent in data:
+    print("install: %s routing already present" % agent)
+    raise SystemExit(0)
+
+provider = data.get("providers", {}).get("omlx")
+if not provider or not provider.get("models"):
+    print("install: no omlx provider in models.json; skipped routing")
+    raise SystemExit(0)
+
+model_id = provider["models"][0].get("id")
+data[agent] = {"model": "omlx/%s" % model_id, "thinking": "low"}
+
+mode = os.stat(path).st_mode & 0o777
+temporary = path + ".tmp"
+with open(temporary, "w", encoding="utf-8") as handle:
+    json.dump(data, handle, indent=2, ensure_ascii=False)
+    handle.write("\n")
+os.chmod(temporary, mode)
+os.replace(temporary, path)
+print("install: routed %s to omlx/%s (thinking low)" % (agent, model_id))
+PY2
+}
+
+wire_agent
+
 say ""
 say "install: next"
 say "  1. open a new shell (or: source $RC_FILE)"
 say "  2. omlx-client doctor          # check config, server and Pi wiring"
 say "  3. omlx-client chat \"hola\"     # one prompt from the terminal"
+say "  4. delegate docs to the local model: subagent '$AGENT_NAME' (thinking low, no API cost)"
 say ""
 say "note: 'omlx' stays the OMLX server CLI; ours is 'omlx-client'."

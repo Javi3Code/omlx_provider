@@ -492,6 +492,95 @@ run_install() {
         bash "$ROOT/bash/install.sh" --no-build "$@"
 }
 
+make_gentle_dir() {
+    rm -rf "$TMP/gentle"
+    mkdir -p "$TMP/gentle/agent/agents"
+    cat >"$TMP/gentle/agent/models.json" <<'JSON'
+{
+  "providers": {
+    "omlx": {
+      "baseUrl": "http://127.0.0.1:8000/v1",
+      "api": "openai-completions",
+      "models": [{"id": "fake-model", "name": "fake"}]
+    }
+  },
+  "other-agent": {"model": "omlx/fake-model"}
+}
+JSON
+}
+
+run_gentle_install() {
+    env OMLX_INSTALL_PREFIX="$TMP/bin" OMLX_RC_FILE="$TMP/rc" OMLX_GENTLE_DIR="$TMP/gentle" \
+        OMLX_BIN="$BIN" bash "$ROOT/bash/install.sh" --no-build "$@"
+}
+
+test_install_adds_doc_subagent() {
+    make_gentle_dir
+    if ! run_gentle_install >"$TMP/gi.txt" 2>&1; then
+        fail "install: installs the doc subagent and routes it" "$(cat "$TMP/gi.txt")"
+        return
+    fi
+    if [ ! -f "$TMP/gentle/agent/agents/omlx-docs.md" ]; then
+        fail "install: installs the doc subagent and routes it" "agent file missing"
+    elif python3 -c 'import json,sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+entry = data.get("omlx-docs")
+assert entry, "no routing entry"
+assert entry["model"] == "omlx/fake-model", entry
+assert entry["thinking"] == "low", entry
+assert data["providers"]["omlx"]["models"][0]["id"] == "fake-model", "providers damaged"
+assert data["other-agent"]["model"] == "omlx/fake-model", "other agents damaged"' "$TMP/gentle/agent/models.json" 2>"$TMP/err"; then
+        pass "install: installs the doc subagent and routes it"
+    else
+        fail "install: installs the doc subagent and routes it" "$(cat "$TMP/err")"
+    fi
+}
+
+test_install_subagent_is_idempotent() {
+    local first second
+    make_gentle_dir
+    run_gentle_install >/dev/null 2>&1
+    first=$(shasum "$TMP/gentle/agent/models.json" | cut -d' ' -f1)
+    run_gentle_install >/dev/null 2>&1
+    second=$(shasum "$TMP/gentle/agent/models.json" | cut -d' ' -f1)
+    if [ "$first" = "$second" ]; then
+        pass "install: a second run does not duplicate the subagent routing"
+    else
+        fail "install: a second run does not duplicate the subagent routing" "models.json changed"
+    fi
+}
+
+test_uninstall_removes_subagent() {
+    make_gentle_dir
+    run_gentle_install >/dev/null 2>&1
+    run_gentle_install --uninstall >/dev/null 2>&1
+    if [ -f "$TMP/gentle/agent/agents/omlx-docs.md" ]; then
+        fail "install --uninstall: removes the subagent and its routing" "agent file still there"
+    elif python3 -c 'import json,sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert "omlx-docs" not in data, data.get("omlx-docs")
+assert "providers" in data, "providers removed"
+assert data["other-agent"]["model"] == "omlx/fake-model", "unrelated routing removed"' "$TMP/gentle/agent/models.json" 2>"$TMP/err"; then
+        pass "install --uninstall: removes the subagent and its routing"
+    else
+        fail "install --uninstall: removes the subagent and its routing" "$(cat "$TMP/err")"
+    fi
+}
+
+test_install_skips_missing_gentle() {
+    rm -rf "$TMP/no-gentle"
+    if env OMLX_INSTALL_PREFIX="$TMP/bin" OMLX_RC_FILE="$TMP/rc" OMLX_GENTLE_DIR="$TMP/no-gentle" \
+        OMLX_BIN="$BIN" bash "$ROOT/bash/install.sh" --no-build >"$TMP/ng.txt" 2>&1; then
+        if grep -q 'skipped the omlx-docs subagent' "$TMP/ng.txt"; then
+            pass "install: no Gentle install means the subagent is skipped, not invented"
+        else
+            fail "install: no Gentle install means the subagent is skipped, not invented" "$(cat "$TMP/ng.txt")"
+        fi
+    else
+        fail "install: no Gentle install means the subagent is skipped, not invented" "install failed"
+    fi
+}
+
 test_install_puts_binary_on_prefix() {
     if ! run_install >"$TMP/install.txt" 2>&1; then
         fail "install: copies the binary and wires the shell" "$(cat "$TMP/install.txt")"
@@ -537,6 +626,10 @@ test_uninstall_removes_both() {
 }
 
 test_install_puts_binary_on_prefix
+test_install_adds_doc_subagent
+test_install_subagent_is_idempotent
+test_uninstall_removes_subagent
+test_install_skips_missing_gentle
 test_install_is_idempotent
 test_install_dry_run_writes_nothing
 test_uninstall_removes_both

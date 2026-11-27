@@ -130,7 +130,7 @@ layer won, without the key unless you pass `--show-key`.
 
 | | Client | What it does |
 | --- | --- | --- |
-| [`integrations/pi/`](integrations/pi/) | Pi / Gentle | regenerates only `providers.omlx` in `models.json` from live discovery |
+| [`integrations/pi/`](integrations/pi/) | Pi / Gentle | regenerates only `providers.omlx` in `models.json`, and installs an `omlx-docs` subagent that writes documentation on the local model |
 
 ## Verification
 
