@@ -487,6 +487,59 @@ test_sync_unknown_argument() {
     fi
 }
 
+run_install() {
+    env OMLX_INSTALL_PREFIX="$TMP/bin" OMLX_RC_FILE="$TMP/rc" OMLX_BIN="$BIN" \
+        bash "$ROOT/bash/install.sh" --no-build "$@"
+}
+
+test_install_puts_binary_on_prefix() {
+    if ! run_install >"$TMP/install.txt" 2>&1; then
+        fail "install: copies the binary and wires the shell" "$(cat "$TMP/install.txt")"
+        return
+    fi
+    if [ -x "$TMP/bin/omlx-client" ]; then
+        pass "install: copies the binary and wires the shell"
+    else
+        fail "install: copies the binary and wires the shell" "$(ls -la "$TMP/bin" 2>/dev/null)"
+    fi
+}
+
+test_install_is_idempotent() {
+    local blocks
+    run_install >/dev/null 2>&1
+    run_install >/dev/null 2>&1
+    blocks=$(grep -c '>>> omlx-client >>>' "$TMP/rc" 2>/dev/null || echo 0)
+    if [ "${blocks:-0}" -eq 1 ]; then
+        pass "install: a second run adds no duplicate rc block"
+    else
+        fail "install: a second run adds no duplicate rc block" "$blocks blocks"
+    fi
+}
+
+test_install_dry_run_writes_nothing() {
+    rm -rf "$TMP/bin" "$TMP/rc"
+    run_install --dry-run >"$TMP/install-dry.txt" 2>&1
+    if [ ! -e "$TMP/bin/omlx-client" ] && [ ! -e "$TMP/rc" ]; then
+        pass "install --dry-run: writes nothing"
+    else
+        fail "install --dry-run: writes nothing" "$(cat "$TMP/install-dry.txt")"
+    fi
+}
+
+test_uninstall_removes_both() {
+    run_install >/dev/null 2>&1
+    run_install --uninstall >/dev/null 2>&1
+    if [ ! -e "$TMP/bin/omlx-client" ] && ! grep -q '>>> omlx-client >>>' "$TMP/rc" 2>/dev/null; then
+        pass "install --uninstall: removes binary and rc block"
+    else
+        fail "install --uninstall: removes binary and rc block" "state: $(ls "$TMP/bin" 2>/dev/null)"
+    fi
+}
+
+test_install_puts_binary_on_prefix
+test_install_is_idempotent
+test_install_dry_run_writes_nothing
+test_uninstall_removes_both
 test_bash_functions_defined
 test_bash_wrapper_uses_binary
 test_bash_health_ok

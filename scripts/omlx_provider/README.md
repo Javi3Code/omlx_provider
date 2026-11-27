@@ -12,7 +12,8 @@ One binary · one direct dependency (`serde_json`) · no runtime
 
 ```bash
 cargo build --release     # -> target/release/omlx-client
-./tests/run.sh            # 31 checks, no server, no network
+bash bash/install.sh      # PATH + shell commands + machine config
+omlx-client doctor        # is everything wired?
 ```
 
 ---
@@ -35,6 +36,7 @@ server's own CLI on `PATH`.
 | `omlx-client models [--json]` | what the server is serving |
 | `omlx-client config [--json] [--show-key]` | which layer supplied each setting · key redacted |
 | `omlx-client stats` | requests, tokens, cache hit rate and average throughput from the server |
+| `omlx-client doctor` | check config, key, server, endpoints and Pi wiring · `--json` for agents |
 
 Reasoning and sampling, passed through to OMLX's own parameters:
 
@@ -48,6 +50,20 @@ omlx-client chat --stats --json "raw response, plus the numbers on stderr"
 
 Optional shell commands: `source bash/omlx.bash` → `omlx-models`, `omlx-chat`,
 `omlx-health`, and `omlx-sync` when the Pi integration is installed.
+
+## Handing this to an agent
+
+An agent that needs this tool should run three commands and stop guessing:
+
+```bash
+omlx-client doctor            # 0 = wired; 1 = something FAILed, with the fix on the same line
+omlx-client chat --stats "ok" # proves a real generation works, and prints the numbers
+omlx-sync --dry-run           # only if the agent keeps a provider list (Pi/Gentle)
+```
+
+`doctor` is the contract: each line is `ok`, `warn` or `FAIL` plus a `next:` action,
+and `--json` returns the same as `{"ok": bool, "checks": [...]}`. It never mutates
+anything, so it is safe to run before every session.
 
 ## Configuration
 
@@ -105,8 +121,8 @@ layer won, without the key unless you pass `--show-key`.
 
 | Layer | Command | Needs |
 | --- | --- | --- |
-| unit | `cargo test --release` | nothing (30 tests) |
-| integration | `./tests/run.sh` | nothing: fake upstream (31 checks) |
+| unit | `cargo test --release` | nothing (32 tests) |
+| integration | `./tests/run.sh` | nothing: fake upstream (37 checks) |
 | end-to-end | `./tests/e2e-real.sh` | a live server (`--check-config` needs none) |
 | pre-push | `bash tests/publish-check.sh` | nothing |
 

@@ -399,6 +399,42 @@ test_stats_unknown_flag() {
     fi
 }
 
+test_doctor_reports_healthy() {
+    local out code
+    out=$(cli doctor 2>&1)
+    code=$?
+    if [ "$code" -eq 0 ] && printf '%s' "$out" | grep -q 'everything checks out'; then
+        pass "doctor: a working setup passes"
+    else
+        fail "doctor: a working setup passes" "exit $code: $out"
+    fi
+}
+
+test_doctor_fails_when_server_is_down() {
+    local out code
+    out=$(env OMLX_BASE_URL="http://127.0.0.1:1$PREFIX" OMLX_API_KEY="testkey" "$BIN" doctor 2>&1)
+    code=$?
+    if [ "$code" -eq 0 ]; then
+        fail "doctor: an unreachable server fails loudly" "exited 0"
+    elif printf '%s' "$out" | grep -q 'FAIL.*server' && printf '%s' "$out" | grep -q 'next:'; then
+        pass "doctor: an unreachable server fails loudly"
+    else
+        fail "doctor: an unreachable server fails loudly" "$out"
+    fi
+}
+
+test_doctor_json_is_machine_readable() {
+    if cli doctor --json 2>/dev/null | python3 -c 'import json,sys
+data = json.load(sys.stdin)
+assert data["ok"] is True, data
+names = [c["name"] for c in data["checks"]]
+assert "config" in names and "server" in names and "pi" in names, names' 2>"$TMP/err"; then
+        pass "doctor --json: machine-readable checks"
+    else
+        fail "doctor --json: machine-readable checks" "$(cat "$TMP/err")"
+    fi
+}
+
 # ------------------------------------------------------------------ chat ---
 
 test_chat_streams_text() {
@@ -690,6 +726,9 @@ test_models_unauthorized
 test_stats_prints_counters
 test_stats_json_includes_usage
 test_stats_unknown_flag
+test_doctor_reports_healthy
+test_doctor_fails_when_server_is_down
+test_doctor_json_is_machine_readable
 test_chat_streams_text
 test_chat_no_stream_forwards_body
 test_chat_falls_back_when_upstream_ignores_stream

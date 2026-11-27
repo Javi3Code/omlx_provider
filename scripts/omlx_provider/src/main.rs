@@ -6,6 +6,7 @@ mod catalog;
 mod chat;
 mod config;
 mod config_cmd;
+mod doctor;
 mod http;
 mod models;
 mod stats;
@@ -23,6 +24,7 @@ usage:
     omlx-client models [--json]
     omlx-client stats [--json] [--usage]
     omlx-client config [--json] [--show-key]
+    omlx-client doctor [--json]
     omlx-client --version | --help
 
 configuration (first match wins):
@@ -56,6 +58,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         "stats" => stats::run(rest),
         "chat" => chat::run(rest),
         "config" => config_cmd::run(rest),
+        "doctor" => doctor::run(rest),
         "-h" | "--help" | "help" => {
             print!("{USAGE}");
             Ok(())

@@ -151,6 +151,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, self.ADMIN_USAGE)
             return
+        if path == CHAT_PATH:
+            self.send_response(405)
+            self.send_header("Allow", "POST")
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            return
         if path != MODELS_PATH:
             self._send_json(404, {"error": {"message": "not found", "type": "invalid_request"}})
             return
