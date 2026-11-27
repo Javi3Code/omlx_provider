@@ -7,7 +7,8 @@
 <p align="center">
 What the OMLX CLI does not do: prompt from the terminal with real reasoning control,<br>
 see the numbers, and keep an agent's provider list in sync.<br>
-One binary · one direct dependency (`serde_json`) · no runtime
+One binary · one direct dependency (`serde_json`) · no runtime<br>
+<sub>A <strong>j.Ai</strong> project</sub>
 </p>
 
 ```bash
@@ -258,7 +259,8 @@ In honor of **nan** and **helmcito**.
 ## Badge
 
 Running something on `omlx-client`? This badge is served from this repository, so
-it stays current without a third-party service:
+it stays current without a third-party service, and it carries the house mark:
+**j.Ai**.
 
 [![Built with omlx-client](https://raw.githubusercontent.com/Javi3Code/omlx_provider/main/assets/badge.svg)](https://github.com/Javi3Code/omlx_provider)
 
@@ -268,5 +270,5 @@ it stays current without a third-party service:
 
 ## License
 
-MIT — see [LICENSE](LICENSE). The Jey Code name and logo are brand assets and are
-not covered by the MIT grant.
+MIT — see [LICENSE](LICENSE). The Jey Code and j.Ai names and logos are brand
+assets and are not covered by the MIT grant.
