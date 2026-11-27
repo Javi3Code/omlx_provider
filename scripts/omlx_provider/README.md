@@ -49,6 +49,9 @@ The machine-local file lives outside every repository and is created by:
 bash bash/init-config.sh      # writes ~/ai_suite/configs/omlx/env.json, mode 0600
 ```
 
+Example of what that command writes on a default install: the values below are
+the documented defaults, and `model` is filled in only if the server answers.
+
 ```json
 {
   "base_url": "http://127.0.0.1:8000/v1",
