@@ -21,15 +21,22 @@ esac
 export HOME="$TMP/home-suite"
 mkdir -p "$HOME"
 
+# The fake upstream's prefix. One place, so the suite never assumes /v1
+# implicitly; tests/run.sh's path tests exercise other prefixes on purpose.
+PREFIX="/v1"
+HEALTH="/healthz"
+
 PASS=0
 FAIL=0
 FAILED=""
 
 FAKE_PID=""
 SERVE_PID=""
+EXTRA_PID=""
 
 cleanup() {
     [ -n "$SERVE_PID" ] && kill "$SERVE_PID" 2>/dev/null
+    [ -n "$EXTRA_PID" ] && kill "$EXTRA_PID" 2>/dev/null
     [ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null
     rm -rf "$TMP"
 }
@@ -65,7 +72,7 @@ start_fake() {
     local i=0
     while [ "$i" -lt 200 ]; do
         if curl -s -o /dev/null -m 1 -H "Authorization: Bearer $OMLX_FAKE_API_KEY" \
-            "http://127.0.0.1:$FAKE_PORT/v1/models"; then
+            "http://127.0.0.1:$FAKE_PORT$PREFIX/models"; then
             : >"$TMP/auth.log"
             return 0
         fi
@@ -88,6 +95,115 @@ test_binary_exists() {
     else
         fail "binary exists at $BIN" "missing; run: cargo build --release"
     fi
+}
+
+start_extra_fake() {
+    # $1 = api prefix, $2 = models path, $3 = chat path (empty = derive from prefix)
+    EXTRA_PORT=$(free_port)
+    env OMLX_FAKE_API_PREFIX="${1:-/v1}" \
+        OMLX_FAKE_MODELS_PATH="${2:-}" \
+        OMLX_FAKE_CHAT_PATH="${3:-}" \
+        python3 "$FAKE" "$EXTRA_PORT" >"$TMP/extra-fake.out" 2>&1 &
+    EXTRA_PID=$!
+    local i=0
+    while [ "$i" -lt 200 ]; do
+        if curl -s -o /dev/null -m 1 "http://127.0.0.1:$EXTRA_PORT/"; then
+            return 0
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    return 1
+}
+
+test_custom_api_prefix() {
+    local url out code proxied foreign i
+    if ! start_extra_fake "/openai/v2"; then
+        fail "paths: works under a base path other than $PREFIX" "could not start the fake"
+        return
+    fi
+    url="http://127.0.0.1:$EXTRA_PORT/openai/v2"
+
+    if env OMLX_BASE_URL="$url" OMLX_API_KEY="testkey" "$BIN" models --json 2>"$TMP/err" | grep -q 'fake-small'; then
+        pass "paths: models works under a base path other than $PREFIX"
+    else
+        fail "paths: models works under a base path other than $PREFIX" "$(cat "$TMP/err")"
+    fi
+
+    out=$(env OMLX_BASE_URL="$url" OMLX_API_KEY="testkey" "$BIN" chat --no-stream "ping" 2>"$TMP/err")
+    code=$?
+    if [ "$code" -eq 0 ] && [ "$out" = "Hola, mundo|ping" ]; then
+        pass "paths: chat works under a base path other than $PREFIX"
+    else
+        fail "paths: chat works under a base path other than $PREFIX" "exit $code: $out $(cat "$TMP/err")"
+    fi
+
+    SERVE_PORT=$(free_port)
+    env OMLX_BASE_URL="$url" OMLX_API_KEY="testkey" \
+        "$BIN" serve --port "$SERVE_PORT" >"$TMP/serve-extra.log" 2>&1 &
+    SERVE_PID=$!
+    i=0
+    while [ "$i" -lt 200 ]; do
+        if curl -s -o /dev/null -m 1 "http://127.0.0.1:$SERVE_PORT/openai/v2/models"; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+
+    proxied=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$SERVE_PORT/openai/v2/models")
+    foreign=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$SERVE_PORT$PREFIX/models")
+    kill "$SERVE_PID" 2>/dev/null
+    wait "$SERVE_PID" 2>/dev/null
+    SERVE_PID=""
+
+    if [ "$proxied" = "200" ] && [ "$foreign" = "404" ]; then
+        pass "paths: serve proxies the configured prefix and refuses the others"
+    else
+        fail "paths: serve proxies the configured prefix and refuses the others" \
+            "configured prefix -> $proxied (want 200), /v1 -> $foreign (want 404)"
+    fi
+
+    kill "$EXTRA_PID" 2>/dev/null
+    EXTRA_PID=""
+}
+
+test_custom_endpoint_paths() {
+    local url fixture out code
+    if ! start_extra_fake "" "/catalog" "/complete"; then
+        fail "paths: endpoint names come from the config file" "could not start the fake"
+        return
+    fi
+    url="http://127.0.0.1:$EXTRA_PORT"
+    fixture="$TMP/env-paths.json"
+    python3 - "$fixture" "$url" <<'PY2'
+import json, sys
+path, base_url = sys.argv[1], sys.argv[2]
+json.dump({
+    "base_url": base_url,
+    "api_key": "testkey",
+    "paths": {"models": "/catalog", "chat": "/complete"},
+}, open(path, "w", encoding="utf-8"), indent=2)
+PY2
+
+    if env -u OMLX_BASE_URL -u OMLX_API_KEY OMLX_CONFIG="$fixture" OMLX_SETTINGS_PATH="$TMP/none.json" \
+        "$BIN" models --json 2>"$TMP/err" | grep -q 'fake-small'; then
+        pass "paths: models honours a custom endpoint name"
+    else
+        fail "paths: models honours a custom endpoint name" "$(cat "$TMP/err")"
+    fi
+
+    out=$(env -u OMLX_BASE_URL -u OMLX_API_KEY OMLX_CONFIG="$fixture" OMLX_SETTINGS_PATH="$TMP/none.json" \
+        "$BIN" chat --no-stream "ping" 2>"$TMP/err")
+    code=$?
+    if [ "$code" -eq 0 ] && [ "$out" = "Hola, mundo|ping" ]; then
+        pass "paths: chat honours a custom endpoint name"
+    else
+        fail "paths: chat honours a custom endpoint name" "exit $code: $out $(cat "$TMP/err")"
+    fi
+
+    kill "$EXTRA_PID" 2>/dev/null
+    EXTRA_PID=""
 }
 
 # ---------------------------------------------------------------- config ---
@@ -253,7 +369,7 @@ start_serve() {
     SERVE_PID=$!
     local i=0
     while [ "$i" -lt 200 ]; do
-        if curl -s -o /dev/null -m 1 "http://127.0.0.1:$SERVE_PORT/healthz"; then
+        if curl -s -o /dev/null -m 1 "http://127.0.0.1:$SERVE_PORT$HEALTH"; then
             return 0
         fi
         i=$((i + 1))
@@ -264,7 +380,7 @@ start_serve() {
 
 test_serve_healthz() {
     local body code
-    body=$(curl -s -m 5 -w '\n%{http_code}' "http://127.0.0.1:$SERVE_PORT/healthz")
+    body=$(curl -s -m 5 -w '\n%{http_code}' "http://127.0.0.1:$SERVE_PORT$HEALTH")
     code=$(printf '%s' "$body" | tail -1)
     if [ "$code" = "200" ] && printf '%s' "$body" | grep -q '"status":"ok"'; then
         pass "serve: /healthz reports ok"
@@ -277,7 +393,7 @@ test_serve_injects_auth() {
     local code seen
     : >"$TMP/auth.log"
     code=$(curl -s -m 5 -o "$TMP/proxy-models.json" -w '%{http_code}' \
-        "http://127.0.0.1:$SERVE_PORT/v1/models")
+        "http://127.0.0.1:$SERVE_PORT$PREFIX/models")
     seen=$(tail -1 "$TMP/auth.log" 2>/dev/null)
     if [ "$code" != "200" ]; then
         fail "serve: injects the upstream api key" "http $code"
@@ -327,7 +443,7 @@ test_serve_stream_chunked_passthrough() {
     code=$(curl -s -m 10 -o "$TMP/sse-chunked.txt" -w '%{http_code}' \
         -H 'Content-Type: application/json' \
         -d '{"model":"fake-small","messages":[{"role":"user","content":"ping"}],"stream":true}' \
-        "http://127.0.0.1:$SERVE_PORT/v1/chat/completions")
+        "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions")
     if [ "$code" != "200" ]; then
         fail "serve: streaming passthrough (chunked upstream)" "http $code"
     else
@@ -340,7 +456,7 @@ test_serve_stream_content_length_passthrough() {
     code=$(curl -s -m 10 -o "$TMP/sse-length.txt" -w '%{http_code}' \
         -H 'Content-Type: application/json' \
         -d '{"model":"fake-small","messages":[{"role":"user","content":"ping"}],"stream":true}' \
-        "http://127.0.0.1:$SERVE_PORT/v1/chat/completions?framing=length")
+        "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions?framing=length")
     if [ "$code" != "200" ]; then
         fail "serve: streaming passthrough (content-length upstream)" "http $code"
     else
@@ -353,7 +469,7 @@ test_serve_forwards_json_body() {
     code=$(curl -s -m 10 -o "$TMP/json-body.json" -w '%{http_code}' \
         -H 'Content-Type: application/json' \
         -d '{"model":"fake-small","messages":[{"role":"user","content":"hola desde el proxy"}],"stream":false}' \
-        "http://127.0.0.1:$SERVE_PORT/v1/chat/completions")
+        "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions")
     if [ "$code" != "200" ]; then
         fail "serve: forwards JSON requests and returns JSON" "http $code"
     elif grep -q 'hola desde el proxy' "$TMP/json-body.json"; then
@@ -368,7 +484,7 @@ test_serve_replaces_client_auth() {
     : >"$TMP/auth.log"
     code=$(curl -s -m 5 -o "$TMP/proxy-auth.json" -w '%{http_code}' \
         -H 'Authorization: Bearer CLIENT-SECRET' \
-        "http://127.0.0.1:$SERVE_PORT/v1/models")
+        "http://127.0.0.1:$SERVE_PORT$PREFIX/models")
     seen=$(tail -1 "$TMP/auth.log" 2>/dev/null)
     if [ "$code" != "200" ]; then
         fail "serve: replaces a client Authorization header" "http $code"
@@ -604,10 +720,12 @@ if ! start_fake; then
     printf 'FAIL could not start the fake upstream: %s\n' "$(cat "$TMP/fake.err")"
     exit 1
 fi
-BASE_URL="http://127.0.0.1:$FAKE_PORT/v1"
+BASE_URL="http://127.0.0.1:$FAKE_PORT$PREFIX"
 export BASE_URL
 
 test_config_from_env_and_settings
+test_custom_api_prefix
+test_custom_endpoint_paths
 test_config_missing_reports_how_to_configure
 test_config_malformed_settings_is_named
 test_config_file_is_used

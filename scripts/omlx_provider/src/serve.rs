@@ -117,15 +117,24 @@ fn handle(mut stream: TcpStream, config: &Config) -> Result<(), String> {
 
     let route = request.target.split('?').next().unwrap_or("");
 
-    if route == "/healthz" && request.method == "GET" {
+    let health_path = config.paths.health.as_str();
+    if route == health_path && request.method == "GET" {
         return health(&mut stream, config);
     }
 
-    if !route.starts_with("/v1/") {
+    // The proxy serves whatever prefix the base URL names: /v1 only when the
+    // base URL says /v1. With no path in the base URL it accepts everything.
+    let prefix = if config.endpoint.path.is_empty() {
+        "/"
+    } else {
+        config.endpoint.path.as_str()
+    };
+    let under_prefix = prefix == "/" || route == prefix || route.starts_with(&format!("{prefix}/"));
+    if !under_prefix {
         write_json(
             &mut stream,
             404,
-            &json!({"error": {"message": format!("unknown path {route:?}; use /v1/* or /healthz"), "type": "invalid_request"}}),
+            &json!({"error": {"message": format!("unknown path {route:?}; this proxy serves {prefix}* and {health_path}"), "type": "invalid_request"}}),
         );
         return Ok(());
     }

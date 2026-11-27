@@ -68,6 +68,20 @@ the documented defaults, and `model` is filled in only if the server answers.
 | `api_key` | literal key — not recommended, it gets copied around |
 | `model` | default for `chat` |
 | `serve_port` | default for `serve` |
+| `paths` | endpoint names under the base URL: `models`, `chat`, `health` (defaults: `/models`, `/chat/completions`, `/healthz`) |
+
+The base URL already carries the path prefix, and `paths` renames the endpoints
+under it — nothing about `/v1`, `/models` or `/chat/completions` is compiled in:
+
+```json
+{
+  "base_url": "http://127.0.0.1:8000/openai/v2",
+  "paths": { "models": "/catalog", "chat": "/complete" }
+}
+```
+
+`serve` proxies exactly that prefix and refuses the rest, so a wrong URL fails
+loudly instead of hitting an unrelated endpoint.
 
 Plain JSON: read it with `jq`, `yq` or `python3`. `omlx config` prints which layer
 won, without the key unless you pass `--show-key`.

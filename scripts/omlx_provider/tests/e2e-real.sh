@@ -104,6 +104,25 @@ BASE_URL=$(config_field base_url)
 CONFIG_MODEL=$(config_field model)
 KEY_PRESENT=$(config_field api_key_present)
 
+# Nothing here assumes /v1 or /healthz: both come from the resolved config.
+API_PREFIX=$(python3 - "$BASE_URL" <<'PY2'
+import sys
+from urllib.parse import urlsplit
+
+print(urlsplit(sys.argv[1]).path.rstrip("/"))
+PY2
+)
+HEALTH_PATH=$(python3 - "$TMP/config.json" <<'PY2'
+import json
+import sys
+
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+print((data.get("paths") or {}).get("health") or "/healthz")
+PY2
+)
+printf 'api prefix:  %s\n' "${API_PREFIX:-<none>}"
+printf 'health path: %s\n' "$HEALTH_PATH"
+
 say "configuracion (externa, fuera de git)"
 printf 'config file: %s\n' "$(config_field config_file)"
 printf 'base url:    %s\n' "$BASE_URL"
@@ -236,7 +255,7 @@ SERVE_PID=$!
 ready=0
 i=0
 while [ "$i" -lt 100 ]; do
-    if curl -s -o /dev/null -m 1 "http://127.0.0.1:$PORT/healthz"; then
+    if curl -s -o /dev/null -m 1 "http://127.0.0.1:$PORT$HEALTH_PATH"; then
         ready=1
         break
     fi
@@ -246,17 +265,17 @@ done
 
 if [ "$ready" -eq 1 ]; then
     pass "serve arranca en 127.0.0.1:$PORT"
-    if curl -s -m 10 "http://127.0.0.1:$PORT/healthz" >"$TMP/health.json" &&
+    if curl -s -m 10 "http://127.0.0.1:$PORT$HEALTH_PATH" >"$TMP/health.json" &&
         grep -q '"status":"ok"' "$TMP/health.json"; then
         pass "serve /healthz reporta ok"
     else
         fail "serve /healthz reporta ok" "$(cat "$TMP/health.json" 2>/dev/null)"
     fi
-    if curl -s -m 15 "http://127.0.0.1:$PORT/v1/models" >"$TMP/proxy-models.json" &&
+    if curl -s -m 15 "http://127.0.0.1:$PORT$API_PREFIX/models" >"$TMP/proxy-models.json" &&
         grep -q "$MODEL" "$TMP/proxy-models.json"; then
-        pass "serve proxya /v1/models"
+        pass "serve proxya $API_PREFIX/models"
     else
-        fail "serve proxya /v1/models" "$(head -c 200 "$TMP/proxy-models.json" 2>/dev/null)"
+        fail "serve proxya $API_PREFIX/models" "$(head -c 200 "$TMP/proxy-models.json" 2>/dev/null)"
     fi
     python3 - "$TMP/request.json" "$MODEL" "$PROMPT" <<'PY'
 import json, sys
@@ -267,7 +286,7 @@ PY
     if curl -s -N -m 240 -H 'Content-Type: application/json' \
         -H 'Authorization: Bearer E2E-CLIENT-SECRET' \
         --data-binary "@$TMP/request.json" \
-        "http://127.0.0.1:$PORT/v1/chat/completions" >"$TMP/proxy-sse.txt" 2>"$TMP/proxy-sse.err"; then
+        "http://127.0.0.1:$PORT$API_PREFIX/chat/completions" >"$TMP/proxy-sse.txt" 2>"$TMP/proxy-sse.err"; then
         if grep -q 'data: ' "$TMP/proxy-sse.txt" && grep -q '\[DONE\]' "$TMP/proxy-sse.txt"; then
             pass "serve reenvia streaming SSE real"
         else

@@ -26,6 +26,8 @@ PASS=0
 FAIL=0
 FAILED=""
 EMPTY_FAKE_PID=""
+# The fake upstream's prefix, defined once.
+PREFIX="/v1"
 
 pass() {
     PASS=$((PASS + 1))
@@ -270,7 +272,7 @@ s.close()')
     local i=0
     while [ "$i" -lt 100 ]; do
         if curl -s -o /dev/null -m 1 -H "Authorization: Bearer testkey" \
-            "http://127.0.0.1:$EMPTY_PORT/v1/models"; then
+            "http://127.0.0.1:$EMPTY_PORT$PREFIX/models"; then
             return 0
         fi
         i=$((i + 1))
@@ -296,7 +298,7 @@ SH
         OMLX_PI_MODELS_PATH="$TMP/pi/models.json" OMLX_BIN="$BIN" \
         bash "$ROOT/integrations/pi/sync-models.sh" >/dev/null 2>&1
 
-    env PATH="$shimdir:$PATH" MKTEMP_LOG="$logfile" OMLX_BASE_URL="http://127.0.0.1:1/v1" OMLX_API_KEY="testkey" \
+    env PATH="$shimdir:$PATH" MKTEMP_LOG="$logfile" OMLX_BASE_URL="http://127.0.0.1:1$PREFIX" OMLX_API_KEY="testkey" \
         OMLX_PI_MODELS_PATH="$TMP/pi/models.json" OMLX_BIN="$BIN" \
         bash "$ROOT/integrations/pi/sync-models.sh" >/dev/null 2>&1
 
@@ -368,7 +370,7 @@ test_sync_empty_discovery_refuses() {
     fi
     make_models_json
     before=$(shasum "$TMP/pi/models.json" | cut -d' ' -f1)
-    env OMLX_BASE_URL="http://127.0.0.1:$EMPTY_PORT/v1" OMLX_API_KEY="testkey" \
+    env OMLX_BASE_URL="http://127.0.0.1:$EMPTY_PORT$PREFIX" OMLX_API_KEY="testkey" \
         OMLX_PI_MODELS_PATH="$TMP/pi/models.json" OMLX_BIN="$BIN" \
         bash "$ROOT/integrations/pi/sync-models.sh" >/dev/null 2>"$TMP/err"
     code=$?

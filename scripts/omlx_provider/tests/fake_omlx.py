@@ -2,8 +2,10 @@
 """Fake OMLX upstream for the omlx CLI test suite.
 
 Serves the subset of the OMLX HTTP API the CLI touches:
-  GET  /v1/models
-  POST /v1/chat/completions   (streaming chunked, streaming content-length, or JSON)
+  GET  <api>/models
+  POST <api>/chat/completions   (streaming chunked, streaming content-length, or JSON)
+
+  Override with OMLX_FAKE_API_PREFIX, OMLX_FAKE_MODELS_PATH, OMLX_FAKE_CHAT_PATH.
 
 Behaviour is driven by the environment:
   OMLX_FAKE_API_KEY   expected bearer token (default: testkey)
@@ -21,6 +23,13 @@ AUTH_LOG = os.environ.get("OMLX_FAKE_AUTH_LOG", "")
 ALLOW_ANON = os.environ.get("OMLX_FAKE_ALLOW_ANON") == "1"
 # OMLX_FAKE_MODELS_MODE=empty reports no models, like a server with nothing loaded.
 EMPTY_MODELS = os.environ.get("OMLX_FAKE_MODELS_MODE") == "empty"
+
+# The fake upstream can live under any prefix and use any endpoint names, so the
+# suite can prove that nothing in the client is tied to /v1, /models or
+# /chat/completions.
+API_PREFIX = os.environ.get("OMLX_FAKE_API_PREFIX", "/v1")
+MODELS_PATH = os.environ.get("OMLX_FAKE_MODELS_PATH") or API_PREFIX + "/models"
+CHAT_PATH = os.environ.get("OMLX_FAKE_CHAT_PATH") or API_PREFIX + "/chat/completions"
 
 MODELS = [
     {
@@ -103,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- routes ----------------------------------------------------------
     def do_GET(self):
         path = self.path.split("?", 1)[0]
-        if path != "/v1/models":
+        if path != MODELS_PATH:
             self._send_json(404, {"error": {"message": "not found", "type": "invalid_request"}})
             return
         if not self._authorized():
@@ -113,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path, _, query = self.path.partition("?")
-        if path != "/v1/chat/completions":
+        if path != CHAT_PATH:
             self._send_json(404, {"error": {"message": "not found", "type": "invalid_request"}})
             return
         body = self._read_body()

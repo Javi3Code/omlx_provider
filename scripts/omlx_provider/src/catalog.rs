@@ -1,4 +1,4 @@
-//! Model discovery against the upstream `/v1/models` endpoint.
+//! Model discovery against the upstream models endpoint (configurable).
 
 use serde_json::Value;
 
@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::http::{self, Request};
 
 pub fn fetch(config: &Config) -> Result<Vec<Value>, String> {
-    let path = config.endpoint.joined("/models");
+    let path = config.endpoint.joined(&config.paths.models);
     let request = Request {
         method: "GET",
         path: &path,

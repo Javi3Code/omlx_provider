@@ -75,7 +75,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     let payload = json!({"model": model, "messages": messages, "stream": stream});
     let body = payload.to_string();
-    let path = config.endpoint.joined("/chat/completions");
+    let path = config.endpoint.joined(&config.paths.chat);
     let request = Request {
         method: "POST",
         path: &path,

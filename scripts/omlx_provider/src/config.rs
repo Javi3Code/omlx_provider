@@ -40,6 +40,46 @@ pub struct Config {
     pub model: Option<String>,
     /// Default port for `serve`.
     pub serve_port: Option<u16>,
+    /// Endpoint names under the base URL.
+    pub paths: Paths,
+}
+
+/// Endpoint names under the base URL. They are OpenAI's defaults, but a server
+/// that names them differently only needs a config file, never a code change.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Paths {
+    pub models: String,
+    pub chat: String,
+    pub health: String,
+}
+
+impl Default for Paths {
+    fn default() -> Self {
+        Self {
+            models: "/models".to_string(),
+            chat: "/chat/completions".to_string(),
+            health: "/healthz".to_string(),
+        }
+    }
+}
+
+impl Paths {
+    fn from_file(file: Option<&Value>) -> Self {
+        let defaults = Paths::default();
+        let pick = |key: &str, fallback: &str| {
+            let pointer = format!("/paths/{key}");
+            file.and_then(|value| value.pointer(pointer.as_str()))
+                .and_then(Value::as_str)
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| fallback.to_string())
+        };
+        Paths {
+            models: pick("models", &defaults.models),
+            chat: pick("chat", &defaults.chat),
+            health: pick("health", &defaults.health),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -275,6 +315,8 @@ pub fn resolve() -> Result<Config, String> {
         .and_then(Value::as_u64)
         .map(|port| port as u16);
 
+    let paths = Paths::from_file(file.as_ref());
+
     Ok(Config {
         base_url,
         endpoint,
@@ -284,6 +326,7 @@ pub fn resolve() -> Result<Config, String> {
         config_file: path,
         model,
         serve_port,
+        paths,
     })
 }
 
@@ -430,6 +473,29 @@ mod tests {
     #[test]
     fn rejects_bad_port() {
         assert!(parse_base_url("http://127.0.0.1:notaport/v1").is_err());
+    }
+
+    #[test]
+    fn paths_default_to_the_openai_names() {
+        let paths = Paths::from_file(None);
+        assert_eq!(paths.models, "/models");
+        assert_eq!(paths.chat, "/chat/completions");
+        assert_eq!(paths.health, "/healthz");
+    }
+
+    #[test]
+    fn paths_can_be_overridden_one_by_one() {
+        let file = json!({"paths": {"models": "/catalog", "chat": "/complete"}});
+        let paths = Paths::from_file(Some(&file));
+        assert_eq!(paths.models, "/catalog");
+        assert_eq!(paths.chat, "/complete");
+        assert_eq!(paths.health, "/healthz", "unspecified names keep their default");
+    }
+
+    #[test]
+    fn blank_path_names_fall_back_to_the_default() {
+        let file = json!({"paths": {"models": "   "}});
+        assert_eq!(Paths::from_file(Some(&file)).models, "/models");
     }
 
     #[test]

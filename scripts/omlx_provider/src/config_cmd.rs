@@ -93,6 +93,14 @@ fn render_json(config: &Config, show_key: bool) -> String {
             None => Value::Null,
         },
     );
+    map.insert(
+        "paths".to_string(),
+        serde_json::json!({
+            "models": config.paths.models,
+            "chat": config.paths.chat,
+            "health": config.paths.health,
+        }),
+    );
     Value::Object(map).to_string()
 }
 
@@ -116,4 +124,8 @@ fn render_human(config: &Config) {
         Some(port) => println!("serve port:    {port}"),
         None => println!("serve port:    8010 (default)"),
     }
+    println!(
+        "paths:         {} {} {}",
+        config.paths.models, config.paths.chat, config.paths.health
+    );
 }
