@@ -564,7 +564,9 @@ test_init_config_dry_run_writes_nothing() {
 test_publish_check_detects_deny_terms() {
     local deny_present="$TMP/deny-present.txt" deny_absent="$TMP/deny-absent.txt" code
     printf 'omlx\n' >"$deny_present"
-    printf 'zzz-not-present-anywhere-xyz\n' >"$deny_absent"
+    # Generated, never written as a literal: a hardcoded "absent" term would end
+    # up in this file, get committed, and then legitimately exist in the history.
+    printf 'absent-%s-%s\n' "$$" "$RANDOM" >"$deny_absent"
 
     env OMLX_DENY_TERMS="$deny_present" bash "$ROOT/tests/publish-check.sh" --quiet \
         >"$TMP/pub-present.txt" 2>&1
