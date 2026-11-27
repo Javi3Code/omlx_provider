@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# omlx — bash extension on top of the omlx binary.
+#
+# Source it from your shell rc:
+#     source /Users/javitxy/workspaces/ai_suite/local_llm/scripts/omlx_provider/bash/omlx.bash
+#
+# It adds no magic: every function delegates to the binary or to sync-models.sh.
+# Bash 3.2 compatible (macOS /bin/bash), also sourceable from zsh.
+
+if [ -n "${BASH_SOURCE:-}" ]; then
+    OMLX_PROVIDER_SELF="${BASH_SOURCE[0]}"
+else
+    OMLX_PROVIDER_SELF="$0"
+fi
+OMLX_PROVIDER_ROOT=$(cd "$(dirname "$OMLX_PROVIDER_SELF")/.." && pwd)
+
+# Resolve the binary: OMLX_BIN, then this checkout's build output, then PATH.
+_omlx_bin() {
+    if [ -n "${OMLX_BIN:-}" ]; then
+        printf '%s\n' "$OMLX_BIN"
+        return 0
+    fi
+    local candidate
+    for candidate in \
+        "$OMLX_PROVIDER_ROOT/target/release/omlx" \
+        "$OMLX_PROVIDER_ROOT/target/debug/omlx"; do
+        if [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    if command -v omlx >/dev/null 2>&1; then
+        command -v omlx
+        return 0
+    fi
+    return 1
+}
+
+omlx() {
+    local bin
+    if ! bin=$(_omlx_bin); then
+        printf 'omlx: no binary found. Build it with: cargo build --release --manifest-path %s/Cargo.toml\n' \
+            "$OMLX_PROVIDER_ROOT" >&2
+        return 127
+    fi
+    "$bin" "$@"
+}
+
+# What is the local server offering right now?
+omlx-models() {
+    omlx models "$@"
+}
+
+# One prompt against the local model.
+omlx-chat() {
+    omlx chat "$@"
+}
+
+# Refresh the omlx provider block in Pi's models.json from live discovery.
+omlx-sync() {
+    bash "$OMLX_PROVIDER_ROOT/bash/sync-models.sh" "$@"
+}
+
+omlx-health() {
+    omlx models --json >/dev/null 2>&1 &&
+        printf 'omlx: reachable\n' ||
+        { printf 'omlx: unreachable (is OMLX running?)\n' >&2; return 1; }
+}

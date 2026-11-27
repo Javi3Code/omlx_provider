@@ -1,0 +1,498 @@
+#!/usr/bin/env bash
+# Integration suite for the bash extension and the Pi models.json sync.
+#
+# Invoked by tests/run.sh with:  run-bash.sh <omlx-binary> <base-url>
+# It reuses the fake upstream that run.sh already started.
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+BIN="${1:-$ROOT/target/release/omlx}"
+BASE_URL="${2:-}"
+
+TMP=$(mktemp -d) || exit 1
+case "$TMP" in
+    "$ROOT" | "$ROOT"/*)
+        printf 'refusing to run: scratch dir %s is inside the repository\n' "$TMP" >&2
+        exit 1
+        ;;
+esac
+cleanup() {
+    [ -n "$EMPTY_FAKE_PID" ] && kill "$EMPTY_FAKE_PID" 2>/dev/null
+    rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+PASS=0
+FAIL=0
+FAILED=""
+EMPTY_FAKE_PID=""
+
+pass() {
+    PASS=$((PASS + 1))
+    printf 'ok   %s\n' "$1"
+}
+
+fail() {
+    FAIL=$((FAIL + 1))
+    FAILED="$FAILED $1"
+    printf 'FAIL %s\n' "$1"
+    printf '     %s\n' "${2:-}"
+}
+
+if [ -z "$BASE_URL" ]; then
+    printf 'run-bash.sh: usage: run-bash.sh <binary> <base-url>\n' >&2
+    exit 2
+fi
+
+test_bash_functions_defined() {
+    if bash -c 'set -e
+source "$1/bash/omlx.bash"
+type omlx >/dev/null
+type omlx-models >/dev/null
+type omlx-chat >/dev/null
+type omlx-sync >/dev/null
+type omlx-health >/dev/null' _ "$ROOT" 2>"$TMP/err"; then
+        pass "bash extension: functions are defined"
+    else
+        fail "bash extension: functions are defined" "$(cat "$TMP/err")"
+    fi
+}
+
+test_bash_wrapper_uses_binary() {
+    local out code
+    out=$(env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" OMLX_BIN="$BIN" \
+        bash -c 'source "$1/bash/omlx.bash"; omlx models' _ "$ROOT" 2>"$TMP/err")
+    code=$?
+    if [ "$code" -ne 0 ]; then
+        fail "bash extension: omlx models delegates to the binary" "exit $code: $(cat "$TMP/err")"
+    elif printf '%s' "$out" | grep -q 'fake-small'; then
+        pass "bash extension: omlx models delegates to the binary"
+    else
+        fail "bash extension: omlx models delegates to the binary" "output: $out"
+    fi
+}
+
+test_bash_health_ok() {
+    local out code
+    out=$(env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" OMLX_BIN="$BIN" \
+        bash -c 'source "$1/bash/omlx.bash"; omlx-health' _ "$ROOT" 2>&1)
+    code=$?
+    if [ "$code" -eq 0 ] && printf '%s' "$out" | grep -q 'reachable'; then
+        pass "bash extension: omlx-health reports the server"
+    else
+        fail "bash extension: omlx-health reports the server" "exit $code: $out"
+    fi
+}
+
+make_models_json() {
+    rm -rf "$TMP/pi"
+    mkdir -p "$TMP/pi"
+    cat >"$TMP/pi/models.json" <<'JSON'
+{
+  "providers": {
+    "nan": {
+      "name": "nan",
+      "baseUrl": "https://example.invalid/v1",
+      "api": "openai-completions",
+      "models": [{"id": "deepseek-v4-pro", "name": "DeepSeek V4 Pro"}]
+    },
+    "omlx": {
+      "name": "oMLX (local)",
+      "baseUrl": "http://127.0.0.1:9999/v1",
+      "api": "openai-completions",
+      "models": [{"id": "stale-model", "name": "stale"}]
+    }
+  },
+  "review-risk": {"model": "nan/deepseek-v4-pro"}
+}
+JSON
+}
+
+run_sync() {
+    env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
+        OMLX_PI_MODELS_PATH="$TMP/pi/models.json" OMLX_BIN="$BIN" \
+        bash "$ROOT/bash/sync-models.sh" "$@"
+}
+
+test_sync_updates_provider() {
+    local code
+    make_models_json
+    run_sync >"$TMP/sync.out" 2>"$TMP/sync.err"
+    code=$?
+    if [ "$code" -ne 0 ]; then
+        fail "sync: rewrites the omlx provider only" "exit $code: $(cat "$TMP/sync.err")"
+        return
+    fi
+    if python3 - "$TMP/pi/models.json" "$BASE_URL" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+providers = data["providers"]
+ids = [m["id"] for m in providers["omlx"]["models"]]
+assert ids == ["fake-small", "fake-vision"], ids
+assert providers["omlx"]["baseUrl"] == sys.argv[2], providers["omlx"]["baseUrl"]
+assert providers["omlx"]["api"] == "openai-completions"
+assert "nan" in providers, "foreign provider dropped"
+assert data["review-risk"]["model"] == "nan/deepseek-v4-pro", "foreign keys dropped"
+assert providers["omlx"]["models"][1]["input"] == ["text", "image"], "vision model input"
+PY
+    then
+        pass "sync: rewrites the omlx provider only"
+    else
+        fail "sync: rewrites the omlx provider only" "$(cat "$TMP/pi/models.json")"
+    fi
+}
+
+test_sync_is_idempotent() {
+    local first second
+    make_models_json
+    run_sync >/dev/null 2>&1
+    cp "$TMP/pi/models.json" "$TMP/pi/first.json"
+    run_sync >/dev/null 2>&1
+    first=$(shasum "$TMP/pi/first.json" | cut -d' ' -f1)
+    second=$(shasum "$TMP/pi/models.json" | cut -d' ' -f1)
+    if [ "$first" = "$second" ]; then
+        pass "sync: second run is a no-op"
+    else
+        fail "sync: second run is a no-op" "file changed on second run"
+    fi
+}
+
+test_sync_keeps_curated_names() {
+    make_models_json
+    python3 - "$TMP/pi/models.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path, encoding="utf-8"))
+data["providers"]["omlx"]["models"] = [{"id": "fake-small", "name": "Mi nombre curado"}]
+json.dump(data, open(path, "w", encoding="utf-8"), indent=2)
+PY
+    run_sync >/dev/null 2>&1
+    if python3 -c 'import json,sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+models = {m["id"]: m for m in data["providers"]["omlx"]["models"]}
+assert models["fake-small"]["name"] == "Mi nombre curado", models["fake-small"]' "$TMP/pi/models.json" 2>"$TMP/err"; then
+        pass "sync: keeps curated names of surviving models"
+    else
+        fail "sync: keeps curated names of surviving models" "$(cat "$TMP/err")"
+    fi
+}
+
+test_sync_creates_backup() {
+    local count
+    make_models_json
+    run_sync >/dev/null 2>&1
+    count=$(ls "$TMP"/pi/models.json.bak.* 2>/dev/null | wc -l | tr -d ' ')
+    if [ "${count:-0}" -ge 1 ]; then
+        pass "sync: keeps a backup of the previous file"
+    else
+        fail "sync: keeps a backup of the previous file" "no models.json.bak.* found"
+    fi
+}
+
+test_sync_dry_run() {
+    local before after
+    make_models_json
+    before=$(shasum "$TMP/pi/models.json" | cut -d' ' -f1)
+    run_sync --dry-run >/dev/null 2>&1
+    after=$(shasum "$TMP/pi/models.json" | cut -d' ' -f1)
+    if [ "$before" = "$after" ]; then
+        pass "sync --dry-run: writes nothing"
+    else
+        fail "sync --dry-run: writes nothing" "file was modified"
+    fi
+}
+
+test_sync_creates_missing_file() {
+    local code
+    rm -rf "$TMP/pi"
+    mkdir -p "$TMP/pi"
+    run_sync >/dev/null 2>"$TMP/sync.err"
+    code=$?
+    if [ "$code" -ne 0 ]; then
+        fail "sync: creates models.json when missing" "exit $code: $(cat "$TMP/sync.err")"
+    elif python3 -c 'import json,sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+ids = [m["id"] for m in data["providers"]["omlx"]["models"]]
+assert ids == ["fake-small", "fake-vision"], ids' "$TMP/pi/models.json" 2>"$TMP/sync.err"; then
+        pass "sync: creates models.json when missing"
+    else
+        fail "sync: creates models.json when missing" "$(cat "$TMP/sync.err")"
+    fi
+}
+
+test_sync_stderr_is_clean() {
+    local code
+    make_models_json
+    run_sync >/dev/null 2>"$TMP/stderr.log"
+    code=$?
+    if [ "$code" -ne 0 ]; then
+        fail "sync: a successful run is silent on stderr" "exit $code: $(cat "$TMP/stderr.log")"
+    elif [ -s "$TMP/stderr.log" ]; then
+        fail "sync: a successful run is silent on stderr" "stderr: $(cat "$TMP/stderr.log")"
+    else
+        pass "sync: a successful run is silent on stderr"
+    fi
+}
+
+test_sync_preserves_unknown_fields() {
+    make_models_json
+    python3 - "$TMP/pi/models.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path, encoding="utf-8"))
+data["providers"]["omlx"]["timeoutMs"] = 30000
+data["providers"]["omlx"]["models"] = [
+    {"id": "fake-small", "name": "small", "extraTuning": {"kv": 4}}
+]
+json.dump(data, open(path, "w", encoding="utf-8"), indent=2)
+PY
+    run_sync >/dev/null 2>&1
+    if python3 -c 'import json,sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+block = data["providers"]["omlx"]
+assert block["timeoutMs"] == 30000, block
+models = {m["id"]: m for m in block["models"]}
+assert models["fake-small"]["extraTuning"] == {"kv": 4}, models["fake-small"]' "$TMP/pi/models.json" 2>"$TMP/err"; then
+        pass "sync: unknown provider and model fields survive"
+    else
+        fail "sync: unknown provider and model fields survive" "$(cat "$TMP/err")"
+    fi
+}
+
+start_empty_fake() {
+    EMPTY_PORT=$(python3 -c 'import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()')
+    OMLX_FAKE_MODELS_MODE=empty python3 "$ROOT/tests/fake_omlx.py" "$EMPTY_PORT" >/dev/null 2>&1 &
+    EMPTY_FAKE_PID=$!
+    local i=0
+    while [ "$i" -lt 100 ]; do
+        if curl -s -o /dev/null -m 1 -H "Authorization: Bearer testkey" \
+            "http://127.0.0.1:$EMPTY_PORT/v1/models"; then
+            return 0
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    return 1
+}
+
+test_sync_temp_cleanup_observed() {
+    local shimdir="$TMP/shim" logfile="$TMP/mktemp.log" leftovers=0 path
+    mkdir -p "$shimdir"
+    cat >"$shimdir/mktemp" <<'SH'
+#!/usr/bin/env bash
+created=$(/usr/bin/mktemp "$@")
+printf '%s\n' "$created" >>"$MKTEMP_LOG"
+printf '%s\n' "$created"
+SH
+    chmod +x "$shimdir/mktemp"
+    : >"$logfile"
+    make_models_json
+
+    env PATH="$shimdir:$PATH" MKTEMP_LOG="$logfile" OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
+        OMLX_PI_MODELS_PATH="$TMP/pi/models.json" OMLX_BIN="$BIN" \
+        bash "$ROOT/bash/sync-models.sh" >/dev/null 2>&1
+
+    env PATH="$shimdir:$PATH" MKTEMP_LOG="$logfile" OMLX_BASE_URL="http://127.0.0.1:1/v1" OMLX_API_KEY="testkey" \
+        OMLX_PI_MODELS_PATH="$TMP/pi/models.json" OMLX_BIN="$BIN" \
+        bash "$ROOT/bash/sync-models.sh" >/dev/null 2>&1
+
+    if [ ! -s "$logfile" ]; then
+        fail "sync: removes its scratch file on success and on failure" \
+            "the mktemp shim never ran, the test proves nothing"
+        return
+    fi
+    while read -r path; do
+        if [ -n "$path" ] && [ -e "$path" ]; then
+            leftovers=$((leftovers + 1))
+        fi
+    done <"$logfile"
+    if [ "$leftovers" -eq 0 ]; then
+        pass "sync: removes its scratch file on success and on failure"
+    else
+        fail "sync: removes its scratch file on success and on failure" \
+            "$leftovers leftover(s): $(cat "$logfile")"
+    fi
+}
+
+test_sync_rejected_target_is_untouched() {
+    local before after code backups
+    rm -rf "$TMP/pi"
+    mkdir -p "$TMP/pi"
+    printf '{ not json at all' >"$TMP/pi/models.json"
+    before=$(shasum "$TMP/pi/models.json" | cut -d' ' -f1)
+    run_sync >/dev/null 2>"$TMP/err"
+    code=$?
+    after=$(shasum "$TMP/pi/models.json" | cut -d' ' -f1)
+    backups=$(ls "$TMP"/pi/models.json.bak.* 2>/dev/null | wc -l | tr -d ' ')
+    if [ "$code" -eq 0 ]; then
+        fail "sync: refuses a target that is not JSON, and leaves it alone" "exited 0"
+    elif [ "$before" != "$after" ]; then
+        fail "sync: refuses a target that is not JSON, and leaves it alone" "target was modified"
+    elif [ "${backups:-0}" -ne 0 ]; then
+        fail "sync: refuses a target that is not JSON, and leaves it alone" "$backups backup(s) created"
+    elif ! grep -q 'sync-models:' "$TMP/err"; then
+        fail "sync: refuses a target that is not JSON, and leaves it alone" "no clear message: $(cat "$TMP/err")"
+    else
+        pass "sync: refuses a target that is not JSON, and leaves it alone"
+    fi
+}
+
+test_sync_second_run_no_backup_churn() {
+    local count hash_after
+    make_models_json
+    run_sync >/dev/null 2>&1
+    run_sync >/dev/null 2>&1
+    count=$(ls "$TMP"/pi/models.json.bak.* 2>/dev/null | wc -l | tr -d ' ')
+    hash_after=$(shasum "$TMP/pi/models.json" | cut -d' ' -f1)
+    if [ "${count:-0}" -eq 1 ]; then
+        pass "sync: a no-op run does not create another backup"
+    else
+        fail "sync: a no-op run does not create another backup" "$count backups"
+    fi
+    if [ -n "$hash_after" ]; then
+        pass "sync: no-op run leaves the file readable"
+    else
+        fail "sync: no-op run leaves the file readable" "unreadable"
+    fi
+}
+
+test_sync_empty_discovery_refuses() {
+    local before after code
+    if ! start_empty_fake; then
+        fail "sync: refuses to empty the model list when discovery is empty" "could not start the empty fake"
+        return
+    fi
+    make_models_json
+    before=$(shasum "$TMP/pi/models.json" | cut -d' ' -f1)
+    env OMLX_BASE_URL="http://127.0.0.1:$EMPTY_PORT/v1" OMLX_API_KEY="testkey" \
+        OMLX_PI_MODELS_PATH="$TMP/pi/models.json" OMLX_BIN="$BIN" \
+        bash "$ROOT/bash/sync-models.sh" >/dev/null 2>"$TMP/err"
+    code=$?
+    after=$(shasum "$TMP/pi/models.json" | cut -d' ' -f1)
+    kill "$EMPTY_FAKE_PID" 2>/dev/null
+    if [ "$code" -eq 0 ]; then
+        fail "sync: refuses to empty the model list when discovery is empty" "exited 0"
+    elif [ "$before" != "$after" ]; then
+        fail "sync: refuses to empty the model list when discovery is empty" "models were wiped"
+    elif ! grep -qi 'no models' "$TMP/err"; then
+        fail "sync: refuses to empty the model list when discovery is empty" "message: $(cat "$TMP/err")"
+    else
+        pass "sync: refuses to empty the model list when discovery is empty"
+    fi
+}
+
+test_sync_preserves_file_mode() {
+    local mode
+    make_models_json
+    chmod 644 "$TMP/pi/models.json"
+    run_sync >/dev/null 2>&1
+    mode=$(stat -f '%Lp' "$TMP/pi/models.json" 2>/dev/null || stat -c '%a' "$TMP/pi/models.json")
+    if [ "$mode" = "644" ]; then
+        pass "sync: keeps the file mode"
+    else
+        fail "sync: keeps the file mode" "mode is $mode"
+    fi
+}
+
+test_sync_writes_through_symlink() {
+    make_models_json
+    mv "$TMP/pi/models.json" "$TMP/pi/real-models.json"
+    ln -s "$TMP/pi/real-models.json" "$TMP/pi/models.json"
+    run_sync >/dev/null 2>&1
+    if [ -L "$TMP/pi/models.json" ] &&
+        python3 -c 'import json,sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+ids = [m["id"] for m in data["providers"]["omlx"]["models"]]
+assert ids == ["fake-small", "fake-vision"], ids' "$TMP/pi/real-models.json" 2>"$TMP/err"; then
+        pass "sync: writes through a symlinked target, keeping the link"
+    else
+        fail "sync: writes through a symlinked target, keeping the link" "$(cat "$TMP/err")"
+    fi
+}
+
+test_sync_backup_names_are_unique() {
+    local count
+    make_models_json
+    run_sync >/dev/null 2>&1
+    python3 -c 'import json,sys
+path = sys.argv[1]
+data = json.load(open(path, encoding="utf-8"))
+data["providers"]["omlx"]["models"][0]["name"] = "changed once"
+json.dump(data, open(path, "w", encoding="utf-8"), indent=2)' "$TMP/pi/models.json"
+    run_sync >/dev/null 2>&1
+    python3 -c 'import json,sys
+path = sys.argv[1]
+data = json.load(open(path, encoding="utf-8"))
+data["providers"]["omlx"]["models"][0]["name"] = "changed twice"
+json.dump(data, open(path, "w", encoding="utf-8"), indent=2)' "$TMP/pi/models.json"
+    run_sync >/dev/null 2>&1
+    count=$(ls "$TMP"/pi/models.json.bak.* 2>/dev/null | wc -l | tr -d ' ')
+    if [ "${count:-0}" -ge 3 ]; then
+        pass "sync: every change gets its own backup"
+    else
+        fail "sync: every change gets its own backup" "$count backup(s) for 3 changes"
+    fi
+}
+
+test_sync_backup_failure_is_clean() {
+    local code before after
+    make_models_json
+    before=$(shasum "$TMP/pi/models.json" | cut -d' ' -f1)
+    chmod 555 "$TMP/pi"
+    run_sync >/dev/null 2>"$TMP/err"
+    code=$?
+    chmod 755 "$TMP/pi"
+    after=$(shasum "$TMP/pi/models.json" | cut -d' ' -f1)
+    if [ "$code" -eq 0 ]; then
+        fail "sync: a failed backup aborts cleanly and keeps the data" "exited 0 without a backup"
+    elif [ "$before" != "$after" ]; then
+        fail "sync: a failed backup aborts cleanly and keeps the data" "target was modified"
+    elif grep -q 'Traceback' "$TMP/err"; then
+        fail "sync: a failed backup aborts cleanly and keeps the data" "raw traceback: $(cat "$TMP/err")"
+    elif ! grep -q 'sync-models:' "$TMP/err"; then
+        fail "sync: a failed backup aborts cleanly and keeps the data" "message: $(cat "$TMP/err")"
+    else
+        pass "sync: a failed backup aborts cleanly and keeps the data"
+    fi
+}
+
+test_sync_unknown_argument() {
+    local code
+    make_models_json
+    run_sync --nope >/dev/null 2>&1
+    code=$?
+    if [ "$code" -eq 2 ]; then
+        pass "sync: unknown argument exits 2"
+    else
+        fail "sync: unknown argument exits 2" "exit $code"
+    fi
+}
+
+test_bash_functions_defined
+test_bash_wrapper_uses_binary
+test_bash_health_ok
+test_sync_updates_provider
+test_sync_is_idempotent
+test_sync_keeps_curated_names
+test_sync_creates_backup
+test_sync_dry_run
+test_sync_creates_missing_file
+test_sync_stderr_is_clean
+test_sync_preserves_unknown_fields
+test_sync_unknown_argument
+test_sync_temp_cleanup_observed
+test_sync_rejected_target_is_untouched
+test_sync_second_run_no_backup_churn
+test_sync_empty_discovery_refuses
+test_sync_preserves_file_mode
+test_sync_writes_through_symlink
+test_sync_backup_names_are_unique
+test_sync_backup_failure_is_clean
+
+printf '%d passed, %d failed (bash extension suite)\n' "$PASS" "$FAIL"
+[ -n "$FAILED" ] && printf 'failed:%s\n' "$FAILED"
+[ "$FAIL" -eq 0 ]
