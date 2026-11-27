@@ -247,9 +247,11 @@ NaN is a community of builders who share GPUs to run open models at a flat rate
 instead of paying per token.
 
 <p align="center">
-  <a href="https://github.com/Gentleman-Programming/gentle-shell"><img src="https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell/main/assets/gentle-logo-only.png" width="72" alt="Gentle Shell"></a>
-  &nbsp;&nbsp;
-  <a href="https://nan.builders/?ref=built-with-nan"><img src="https://nan.builders/badge/built-with-nan-compact.svg" alt="Built with NaN"></a>
+  <a href="https://github.com/Gentleman-Programming/gentle-shell"><img src="https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell/main/assets/gentle-logo-only.png" width="96" alt="Gentle Shell"><br><sub>Gentle Shell</sub></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://nan.builders/?ref=built-with-nan"><img src="https://nan.builders/apple-touch-icon.png" width="96" alt="NaN"><br><sub>NaN</sub></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/Javi3Code/omlx_provider"><img src="https://raw.githubusercontent.com/Javi3Code/omlx_provider/main/assets/mark.svg" width="96" alt="j.Ai · omlx-client"><br><sub>j.Ai · omlx-client</sub></a>
 </p>
 
 🌹 a wink to both.
@@ -258,14 +260,19 @@ In honor of **nan** and **helmcito**.
 
 ## Badge
 
-Running something on `omlx-client`? This badge is served from this repository, so
-it stays current without a third-party service, and it carries the house mark:
-**j.Ai**.
+For projects that run on `omlx-client`. Served from this repository, so it stays
+current without a third-party service, and it carries the house mark: **j.Ai**.
 
 [![Built with omlx-client](https://raw.githubusercontent.com/Javi3Code/omlx_provider/main/assets/badge.svg)](https://github.com/Javi3Code/omlx_provider)
 
 ```markdown
 [![Built with omlx-client](https://raw.githubusercontent.com/Javi3Code/omlx_provider/main/assets/badge.svg)](https://github.com/Javi3Code/omlx_provider)
+```
+
+NaN publishes its own, and this README uses it in the row above:
+
+```markdown
+[![Built with NaN](https://nan.builders/badge/built-with-nan-compact.svg)](https://nan.builders/?ref=built-with-nan)
 ```
 
 ## License
