@@ -25,9 +25,9 @@ Objetivo: un único binario Rust sin runtime externo que hable con OMLX (`127.0.
 | T4 | Subcomando `serve`: proxy OpenAI-compatible con inyección de auth, dechunking de upstream, passthrough SSE y `/healthz` | S3 | c7fdaa6 |
 | T5 | Extensión bash: `bash/omlx.bash` (funciones) y `bash/sync-models.sh` (idempotente, backup, atómico, `--dry-run`) contra `~/.gentle-shell/agent/models.json` | S1 | 43349c8 |
 | T6 | Tests unitarios (dechunk, SSE, config, tabla) + integración bash contra server falso, README y verificación final | S1-S5 | c7fdaa6 / 43349c8 / 4d5e7c4 / c2117f1 |
-| T7 | Capa de config externa: `omlx config`, precedencia entorno > archivo de config > `~/.omlx/settings.json`, `api_key_from` por puntero JSON, modelo y puerto por defecto desde el archivo | S7, S9 | pendiente |
-| T8 | `scripts/init-config.sh`: crea `~/ai_suite/configs/omlx/env.json` (0600, idempotente, `--dry-run`) y documenta la convención `~/ai_suite/configs/<componente>/` | S7, S8 | pendiente |
-| T9 | `tests/e2e-real.sh` en el repo, sin datos de la máquina hardcodeados, con `--check-config` que corre sin server | S6 | pendiente |
+| T7 | Capa de config externa: `omlx config`, precedencia entorno > archivo de config > `~/.omlx/settings.json`, `api_key_from` por puntero JSON, modelo y puerto por defecto desde el archivo | S7, S9 | 1ddd814 |
+| T8 | `scripts/init-config.sh`: crea `~/ai_suite/configs/omlx/env.json` (0600, idempotente, `--dry-run`) y documenta la convención `~/ai_suite/configs/<componente>/` | S7, S8 | 1ddd814 |
+| T9 | `tests/e2e-real.sh` en el repo, sin datos de la máquina hardcodeados, con `--check-config` que corre sin server | S6 | 1ddd814 |
 
 Diseño fijado: cliente HTTP sobre `std::net::TcpStream` (upstream y proxy son loopback, no hace falta TLS); respuestas de streaming del proxy delimitadas por cierre de conexión; config nunca hardcodeada, siempre leída de `~/.omlx/settings.json` o del entorno.
 
