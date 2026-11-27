@@ -69,11 +69,85 @@ First match wins:
 | Source | What it provides |
 | --- | --- |
 | `OMLX_BASE_URL`, `OMLX_API_KEY` | explicit overrides |
-| `OMLX_SETTINGS_PATH` | settings file to read (default `~/.omlx/settings.json`) |
-| that file's `server.host` / `server.port` / `auth.api_key` | host, port, key |
+| `OMLX_CONFIG`, else `~/ai_suite/configs/omlx/env.json` | machine-local config (see below) |
+| `OMLX_SETTINGS_PATH` (default `~/.omlx/settings.json`) | host, port, key |
 
-Nothing is hardcoded; if neither the environment nor the settings file is
-available the binary fails with the path it looked for and how to override it.
+Nothing is hardcoded; if no layer provides a base URL the binary fails with every
+path it looked for and how to override it. `omlx config` prints what won and why:
+
+```bash
+$ omlx config
+config file:   /Users/you/ai_suite/configs/omlx/env.json
+base url:      http://127.0.0.1:8000/v1  [from /Users/you/ai_suite/configs/omlx/env.json]
+api key:       present  [from /Users/you/ai_suite/configs/omlx/env.json (~/.omlx/settings.json#/auth/api_key)]
+default model: Qwen3.6-35B-A3B-oQ4e-mtp
+serve port:    8010
+
+$ omlx config --json | jq -r .base_url
+http://127.0.0.1:8000/v1
+```
+
+## Machine-local config, outside every repository
+
+Anything specific to this machine — host, port, default model, key location —
+lives outside the repos, one directory per component:
+
+```
+~/ai_suite/configs/<component>/env.json
+~/ai_suite/configs/omlx/env.json      # what this project reads
+```
+
+Create it with:
+
+```bash
+bash scripts/omlx_provider/bash/init-config.sh --dry-run   # preview
+bash scripts/omlx_provider/bash/init-config.sh             # write, mode 0600
+```
+
+It never overwrites an existing file (`--force` rewrites), the directory is
+`0700` and the file `0600`, and the key is **referenced, not copied**.
+
+```json
+{
+  "base_url": "http://127.0.0.1:8000/v1",
+  "api_key_from": "~/.omlx/settings.json#/auth/api_key",
+  "model": "Qwen3.6-35B-A3B-oQ4e-mtp",
+  "serve_port": 8010
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `base_url` | what to talk to |
+| `api_key` | literal key (not recommended: it gets copied around) |
+| `api_key_from` | `<path>#<json-pointer>` to the file that already holds the key, or a plain file whose whole content is the key |
+| `model` | default for `omlx chat` |
+| `serve_port` | default for `omlx serve` |
+
+Plain JSON on purpose: read it with whatever you already use —
+
+```bash
+jq -r .base_url ~/ai_suite/configs/omlx/env.json
+yq -p json '.model' ~/ai_suite/configs/omlx/env.json
+python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["serve_port"])' ~/ai_suite/configs/omlx/env.json
+```
+
+Keep secrets out of git: those files live outside the repo by construction, and
+`.gitignore` additionally blocks `env.local.json` and `*.secret.json`.
+
+## End-to-end against the real server
+
+`tests/run.sh` must pass anywhere, so it never touches a real server. The real
+proof is a separate script that reads everything from the config above:
+
+```bash
+tests/e2e-real.sh                  # full run: build, discovery, chat, proxy, sync dry-run
+tests/e2e-real.sh --check-config   # only validate config resolution (no server)
+tests/e2e-real.sh --no-build --no-sync --prompt "di hola"
+```
+
+It exits `2` when no server is reachable, so a missing server can never be
+mistaken for a pass.
 
 ## Keeping Pi in sync
 

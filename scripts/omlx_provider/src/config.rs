@@ -1,11 +1,19 @@
 //! Configuration resolution for the OMLX client.
 //!
-//! Precedence: explicit environment variables first, then the OMLX settings
-//! file. Nothing is hardcoded: the API key and port always come from evidence.
+//! Three layers, first match wins:
+//!
+//! 1. explicit environment (`OMLX_BASE_URL`, `OMLX_API_KEY`)
+//! 2. a machine-local config file, outside any git repository:
+//!    `$OMLX_CONFIG`, else `~/ai_suite/configs/omlx/env.json`
+//! 3. the OMLX server's own settings (`~/.omlx/settings.json`)
+//!
+//! The config file is plain JSON on purpose: `jq`, `yq` or `python3` can all read
+//! it, and it never needs to live inside a project. Secrets are not duplicated:
+//! `api_key_from` points at wherever the key already lives.
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -24,6 +32,14 @@ pub struct Config {
     pub base_url: String,
     pub endpoint: Endpoint,
     pub api_key: Option<String>,
+    /// Human-readable origin of each value; never contains the key itself.
+    pub base_url_source: String,
+    pub api_key_source: String,
+    pub config_file: Option<PathBuf>,
+    /// Default model for `chat`, when the config file names one.
+    pub model: Option<String>,
+    /// Default port for `serve`.
+    pub serve_port: Option<u16>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,66 +60,231 @@ impl Endpoint {
     }
 }
 
+fn env_nonempty(name: &str) -> Option<String> {
+    env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+fn home() -> Option<PathBuf> {
+    env_nonempty("HOME").map(PathBuf::from)
+}
+
+/// Default location of the machine-local config, outside any repository.
+pub fn default_config_path() -> Option<PathBuf> {
+    home().map(|home| home.join("ai_suite").join("configs").join("omlx").join("env.json"))
+}
+
+/// The config file in effect, if any: explicit `OMLX_CONFIG`, else the default
+/// path when it exists.
+pub fn config_path() -> Option<PathBuf> {
+    if let Some(explicit) = env_nonempty("OMLX_CONFIG") {
+        return Some(PathBuf::from(explicit));
+    }
+    let candidate = default_config_path()?;
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 pub fn settings_path() -> PathBuf {
     match env_nonempty("OMLX_SETTINGS_PATH") {
         Some(path) => PathBuf::from(path),
-        None => match env_nonempty("HOME") {
-            Some(home) => PathBuf::from(home).join(".omlx").join("settings.json"),
+        None => match home() {
+            Some(home) => home.join(".omlx").join("settings.json"),
             None => PathBuf::from(".omlx/settings.json"),
         },
     }
 }
 
-fn env_nonempty(name: &str) -> Option<String> {
-    env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+fn read_json(path: &Path, what: &str) -> Result<Value, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|err| format!("cannot read {what} {}: {err}", path.display()))?;
+    if text.trim().is_empty() {
+        return Err(format!("{what} {} is empty", path.display()));
+    }
+    serde_json::from_str(&text)
+        .map_err(|err| format!("{what} {} is not valid JSON: {err}", path.display()))
 }
 
-fn load_settings() -> Option<Value> {
+fn load_settings() -> Result<Option<Value>, String> {
     let path = settings_path();
-    let text = fs::read_to_string(&path).ok()?;
-    serde_json::from_str(&text).ok()
+    if !path.is_file() {
+        return Ok(None);
+    }
+    read_json(&path, "settings file").map(Some)
 }
 
 fn no_config_error() -> String {
+    let location = default_config_path()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "~/ai_suite/configs/omlx/env.json".to_string());
     format!(
-        "no OMLX server configured: {} was not found and OMLX_BASE_URL is not set\n  hint: start OMLX, or export OMLX_BASE_URL=http://{DEFAULT_HOST}:{DEFAULT_PORT}/v1 (and OMLX_API_KEY=<key>)",
+        "no OMLX server configured: neither OMLX_BASE_URL nor {location} nor {} provides one\n  hint: run `bash/init-config.sh`, or export OMLX_BASE_URL=http://{DEFAULT_HOST}:{DEFAULT_PORT}/v1 (and OMLX_API_KEY=<key>)",
         settings_path().display()
     )
 }
 
-pub fn resolve() -> Result<Config, String> {
-    let settings = load_settings();
-    let base_url = match env_nonempty("OMLX_BASE_URL") {
-        Some(url) => url,
-        None => match &settings {
-            Some(value) => {
-                let host = value
-                    .pointer("/server/host")
-                    .and_then(Value::as_str)
-                    .unwrap_or(DEFAULT_HOST)
-                    .to_string();
-                let port = value
-                    .pointer("/server/port")
-                    .and_then(Value::as_u64)
-                    .map(|p| p as u16)
-                    .unwrap_or(DEFAULT_PORT);
-                format!("http://{host}:{port}/v1")
-            }
-            None => return Err(no_config_error()),
-        },
+/// Where the key comes from, decided without touching the secret itself.
+#[derive(Clone, Debug, PartialEq)]
+enum KeyChoice {
+    Missing,
+    Literal(String, String),
+    FromFile(String, String),
+}
+
+fn text_of(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+/// Decide base URL and key origin from already-loaded inputs. Pure: no IO, so
+/// every precedence combination is testable.
+fn decide(
+    env_base_url: Option<&str>,
+    env_api_key: Option<&str>,
+    file: Option<&Value>,
+    settings: Option<&Value>,
+    config_path: Option<&Path>,
+    settings_path: &Path,
+) -> Result<(String, String, KeyChoice), String> {
+    let (base_url, base_url_source) = if let Some(url) = env_base_url {
+        (url.trim().to_string(), "OMLX_BASE_URL".to_string())
+    } else if let Some(url) = file.and_then(|value| text_of(value, "base_url")) {
+        let source = config_path
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "config file".to_string());
+        (url, source)
+    } else if let Some(value) = settings {
+        let host = value
+            .pointer("/server/host")
+            .and_then(Value::as_str)
+            .unwrap_or(DEFAULT_HOST);
+        let port = value
+            .pointer("/server/port")
+            .and_then(Value::as_u64)
+            .map(|port| port as u16)
+            .unwrap_or(DEFAULT_PORT);
+        (
+            format!("http://{host}:{port}/v1"),
+            settings_path.display().to_string(),
+        )
+    } else {
+        return Err(no_config_error());
     };
 
-    let api_key = env_nonempty("OMLX_API_KEY").or_else(|| {
-        settings
-            .as_ref()
-            .and_then(|value| value.pointer("/auth/api_key"))
-            .and_then(Value::as_str)
-            .map(|key| key.trim().to_string())
-            .filter(|key| !key.is_empty())
-    });
+    let file_source = config_path
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "config file".to_string());
+    let key = if let Some(key) = env_api_key {
+        KeyChoice::Literal(key.trim().to_string(), "OMLX_API_KEY".to_string())
+    } else if let Some(key) = file.and_then(|value| text_of(value, "api_key")) {
+        KeyChoice::Literal(key, file_source.clone())
+    } else if let Some(spec) = file.and_then(|value| text_of(value, "api_key_from")) {
+        KeyChoice::FromFile(spec, file_source)
+    } else if let Some(key) = settings
+        .and_then(|value| value.pointer("/auth/api_key"))
+        .and_then(Value::as_str)
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
+    {
+        KeyChoice::Literal(key, settings_path.display().to_string())
+    } else {
+        KeyChoice::Missing
+    };
+
+    Ok((base_url, base_url_source, key))
+}
+
+/// Resolve `"<path>#<json-pointer>"`, or a plain file whose whole content is the
+/// secret. A leading `~/` is expanded so the spec stays readable.
+pub fn resolve_key_from(spec: &str) -> Result<String, String> {
+    let (raw_path, pointer) = match spec.split_once('#') {
+        Some((path, pointer)) => (path, Some(pointer)),
+        None => (spec, None),
+    };
+    let expanded = if let Some(rest) = raw_path.trim().strip_prefix("~/") {
+        match home() {
+            Some(home) => home.join(rest),
+            None => return Err(format!("cannot expand ~ in api_key_from {spec:?}: HOME is not set")),
+        }
+    } else {
+        PathBuf::from(raw_path.trim())
+    };
+    let text = fs::read_to_string(&expanded)
+        .map_err(|err| format!("api_key_from {spec:?}: cannot read {}: {err}", expanded.display()))?;
+    match pointer {
+        None => {
+            let key = text.trim().to_string();
+            if key.is_empty() {
+                return Err(format!("api_key_from {spec:?}: {} is empty", expanded.display()));
+            }
+            Ok(key)
+        }
+        Some(pointer) => {
+            let value: Value = serde_json::from_str(&text).map_err(|err| {
+                format!("api_key_from {spec:?}: {} is not valid JSON: {err}", expanded.display())
+            })?;
+            let pointer = if pointer.starts_with('/') { pointer.to_string() } else { format!("/{pointer}") };
+            value
+                .pointer(&pointer)
+                .and_then(Value::as_str)
+                .map(|key| key.trim().to_string())
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| {
+                    format!("api_key_from {spec:?}: {} has no string at {pointer}", expanded.display())
+                })
+        }
+    }
+}
+
+pub fn resolve() -> Result<Config, String> {
+    let path = config_path();
+    let file = match &path {
+        Some(path) => Some(read_json(path, "config file")?),
+        None => None,
+    };
+    let settings = load_settings()?;
+    let env_base_url = env_nonempty("OMLX_BASE_URL");
+    let env_api_key = env_nonempty("OMLX_API_KEY");
+    let settings_path = settings_path();
+
+    let (base_url, base_url_source, key_choice) = decide(
+        env_base_url.as_deref(),
+        env_api_key.as_deref(),
+        file.as_ref(),
+        settings.as_ref(),
+        path.as_deref(),
+        &settings_path,
+    )?;
+
+    let (api_key, api_key_source) = match key_choice {
+        KeyChoice::Missing => (None, "missing".to_string()),
+        KeyChoice::Literal(key, source) => (Some(key), source),
+        KeyChoice::FromFile(spec, source) => (Some(resolve_key_from(&spec)?), format!("{source} ({spec})")),
+    };
 
     let endpoint = parse_base_url(&base_url)?;
-    Ok(Config { base_url, endpoint, api_key })
+    let model = file.as_ref().and_then(|value| text_of(value, "model"));
+    let serve_port = file
+        .as_ref()
+        .and_then(|value| value.get("serve_port"))
+        .and_then(Value::as_u64)
+        .map(|port| port as u16);
+
+    Ok(Config {
+        base_url,
+        endpoint,
+        api_key,
+        base_url_source,
+        api_key_source,
+        config_file: path,
+        model,
+        serve_port,
+    })
 }
 
 pub fn parse_base_url(raw: &str) -> Result<Endpoint, String> {
@@ -134,6 +315,88 @@ pub fn parse_base_url(raw: &str) -> Result<Endpoint, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn settings() -> Value {
+        json!({"server": {"host": "10.0.0.9", "port": 9100}, "auth": {"api_key": "from-settings"}})
+    }
+
+    fn decide_with(
+        env_base: Option<&str>,
+        env_key: Option<&str>,
+        file: Option<&Value>,
+        settings: Option<&Value>,
+    ) -> (String, String, KeyChoice) {
+        decide(
+            env_base,
+            env_key,
+            file,
+            settings,
+            Some(Path::new("/tmp/env.json")),
+            Path::new("/tmp/settings.json"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn environment_beats_everything() {
+        let file = json!({"base_url": "http://file:1234/v1", "api_key": "from-file"});
+        let (url, url_source, key) =
+            decide_with(Some("http://env:1/v1"), Some("from-env"), Some(&file), Some(&settings()));
+        assert_eq!(url, "http://env:1/v1");
+        assert_eq!(url_source, "OMLX_BASE_URL");
+        assert_eq!(key, KeyChoice::Literal("from-env".into(), "OMLX_API_KEY".into()));
+    }
+
+    #[test]
+    fn config_file_beats_settings() {
+        let file = json!({"base_url": "http://file:1234/v1", "api_key": "from-file"});
+        let (url, url_source, key) = decide_with(None, None, Some(&file), Some(&settings()));
+        assert_eq!(url, "http://file:1234/v1");
+        assert_eq!(url_source, "/tmp/env.json");
+        assert_eq!(key, KeyChoice::Literal("from-file".into(), "/tmp/env.json".into()));
+    }
+
+    #[test]
+    fn settings_are_the_last_resort() {
+        let (url, url_source, key) = decide_with(None, None, None, Some(&settings()));
+        assert_eq!(url, "http://10.0.0.9:9100/v1");
+        assert_eq!(url_source, "/tmp/settings.json");
+        assert_eq!(key, KeyChoice::Literal("from-settings".into(), "/tmp/settings.json".into()));
+    }
+
+    #[test]
+    fn env_key_combines_with_file_base_url() {
+        let file = json!({"base_url": "http://file:1234/v1"});
+        let (url, _, key) = decide_with(None, Some("from-env"), Some(&file), Some(&settings()));
+        assert_eq!(url, "http://file:1234/v1");
+        assert_eq!(key, KeyChoice::Literal("from-env".into(), "OMLX_API_KEY".into()));
+    }
+
+    #[test]
+    fn api_key_from_is_deferred_to_the_file() {
+        let file = json!({"base_url": "http://file:1/v1", "api_key_from": "~/.omlx/settings.json#/auth/api_key"});
+        let (_, _, key) = decide_with(None, None, Some(&file), None);
+        assert_eq!(
+            key,
+            KeyChoice::FromFile("~/.omlx/settings.json#/auth/api_key".into(), "/tmp/env.json".into())
+        );
+    }
+
+    #[test]
+    fn missing_configuration_explains_itself() {
+        let err = decide(None, None, None, None, None, Path::new("/tmp/settings.json")).unwrap_err();
+        assert!(err.contains("OMLX_BASE_URL"), "{err}");
+        assert!(err.contains("env.json"), "{err}");
+        assert!(err.contains("init-config.sh"), "{err}");
+    }
+
+    #[test]
+    fn missing_key_is_reported_as_missing_not_as_empty() {
+        let file = json!({"base_url": "http://file:1/v1"});
+        let (_, _, key) = decide_with(None, None, Some(&file), None);
+        assert_eq!(key, KeyChoice::Missing);
+    }
 
     #[test]
     fn parses_url_with_path_and_port() {
@@ -167,5 +430,12 @@ mod tests {
     #[test]
     fn rejects_bad_port() {
         assert!(parse_base_url("http://127.0.0.1:notaport/v1").is_err());
+    }
+
+    #[test]
+    fn default_config_path_lives_outside_repositories() {
+        if let Some(path) = default_config_path() {
+            assert!(path.ends_with("ai_suite/configs/omlx/env.json"), "{}", path.display());
+        }
     }
 }

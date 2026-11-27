@@ -17,6 +17,10 @@ case "$TMP" in
         ;;
 esac
 
+# The suite must never read this machine's real config (~/ai_suite/configs/omlx).
+export HOME="$TMP/home-suite"
+mkdir -p "$HOME"
+
 PASS=0
 FAIL=0
 FAILED=""
@@ -387,6 +391,176 @@ test_serve_unknown_path() {
     fi
 }
 
+# ------------------------------------------------- external config file ---
+
+# Build a config fixture from key=value pairs; numeric values stay numbers.
+write_config_fixture() {
+    local path="$1"
+    shift
+    python3 - "$path" "$@" <<'PY2'
+import json
+import sys
+
+path, pairs = sys.argv[1], sys.argv[2:]
+data = {}
+for pair in pairs:
+    key, _, value = pair.partition("=")
+    data[key] = int(value) if value.isdigit() else value
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(data, handle, indent=2)
+PY2
+}
+
+test_config_file_is_used() {
+    local fixture="$TMP/env-file.json" out err
+    write_config_fixture "$fixture" "base_url=$BASE_URL" api_key=testkey model=fake-small serve_port=8099
+    out=$(env -u OMLX_BASE_URL -u OMLX_API_KEY OMLX_CONFIG="$fixture" OMLX_SETTINGS_PATH="$TMP/none.json" \
+        "$BIN" config --json 2>"$TMP/err")
+    err=$(cat "$TMP/err")
+    if [ -z "$out" ]; then
+        fail "config: the external file supplies the settings" "$err"
+        return
+    fi
+    if python3 -c 'import json,sys
+data = json.loads(sys.argv[1])
+assert data["config_file"] == sys.argv[2], data["config_file"]
+assert data["base_url"] == sys.argv[3], data["base_url"]
+assert data["base_url_source"] == sys.argv[2], data["base_url_source"]
+assert data["api_key_present"] is True, data
+assert data["model"] == "fake-small", data["model"]
+assert data["serve_port"] == 8099, data["serve_port"]' "$out" "$fixture" "$BASE_URL" 2>"$TMP/parse.err"; then
+        if env -u OMLX_BASE_URL -u OMLX_API_KEY OMLX_CONFIG="$fixture" OMLX_SETTINGS_PATH="$TMP/none.json" \
+            "$BIN" models --json 2>/dev/null | grep -q 'fake-small'; then
+            pass "config: the external file supplies the settings"
+        else
+            fail "config: the external file supplies the settings" "models did not use the file"
+        fi
+    else
+        fail "config: the external file supplies the settings" "$(cat "$TMP/parse.err")"
+    fi
+}
+
+test_config_env_beats_file() {
+    local fixture="$TMP/env-closed.json"
+    write_config_fixture "$fixture" "base_url=http://127.0.0.1:1/v1" api_key=wrongkey
+    if env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" OMLX_CONFIG="$fixture" \
+        "$BIN" models --json 2>"$TMP/err" | grep -q 'fake-small'; then
+        pass "config: environment wins over the external file"
+    else
+        fail "config: environment wins over the external file" "$(cat "$TMP/err")"
+    fi
+}
+
+test_config_api_key_from_pointer() {
+    local fixture="$TMP/env-keyfrom.json" secret="$TMP/secret.json"
+    printf '{"auth": {"api_key": "testkey"}, "unrelated": 1}\n' >"$secret"
+    write_config_fixture "$fixture" "base_url=$BASE_URL" "api_key_from=$secret#/auth/api_key"
+    if env -u OMLX_API_KEY OMLX_BASE_URL="$BASE_URL" OMLX_CONFIG="$fixture" \
+        OMLX_SETTINGS_PATH="$TMP/none.json" "$BIN" models --json 2>"$TMP/err" | grep -q 'fake-small'; then
+        pass "config: api_key_from reads the key where it already lives"
+    else
+        fail "config: api_key_from reads the key where it already lives" "$(cat "$TMP/err")"
+    fi
+}
+
+test_config_redacts_key_by_default() {
+    local fixture="$TMP/env-file.json"
+    write_config_fixture "$fixture" "base_url=$BASE_URL" api_key=testkey
+    if env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" OMLX_CONFIG="$fixture" \
+        "$BIN" config --json >"$TMP/redacted.json" 2>/dev/null &&
+        env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" OMLX_CONFIG="$fixture" \
+            "$BIN" config --json --show-key >"$TMP/revealed.json" 2>/dev/null; then
+        if python3 -c 'import json,sys
+redacted = json.load(open(sys.argv[1]))
+revealed = json.load(open(sys.argv[2]))
+assert "api_key" not in redacted, "key leaked without --show-key"
+assert revealed["api_key"] == "testkey"' "$TMP/redacted.json" "$TMP/revealed.json" 2>"$TMP/err"; then
+            pass "config: the key is redacted unless --show-key"
+        else
+            fail "config: the key is redacted unless --show-key" "$(cat "$TMP/err")"
+        fi
+    else
+        fail "config: the key is redacted unless --show-key" "omlx config failed"
+    fi
+}
+
+test_config_malformed_file_is_named() {
+    local fixture="$TMP/env-broken.json" err code
+    printf '{ broken config' >"$fixture"
+    err=$(env -u OMLX_BASE_URL -u OMLX_API_KEY OMLX_CONFIG="$fixture" "$BIN" config --json 2>&1 >/dev/null)
+    code=$?
+    if [ "$code" -eq 0 ]; then
+        fail "config: a malformed external file is reported as malformed" "exited 0"
+    elif printf '%s' "$err" | grep -qi 'json'; then
+        pass "config: a malformed external file is reported as malformed"
+    else
+        fail "config: a malformed external file is reported as malformed" "stderr was: $err"
+    fi
+}
+
+test_e2e_check_config_runs_without_server() {
+    local fixture="$TMP/env-e2e.json"
+    write_config_fixture "$fixture" "base_url=$BASE_URL" api_key=testkey
+    if env OMLX_CONFIG="$fixture" OMLX_BIN="$BIN" OMLX_SETTINGS_PATH="$TMP/none.json" \
+        bash "$ROOT/tests/e2e-real.sh" --check-config >"$TMP/e2e.txt" 2>&1; then
+        if grep -q 'PASS config: api key resolved' "$TMP/e2e.txt"; then
+            pass "e2e: --check-config valida la config sin server"
+        else
+            fail "e2e: --check-config valida la config sin server" "$(cat "$TMP/e2e.txt")"
+        fi
+    else
+        fail "e2e: --check-config valida la config sin server" "$(cat "$TMP/e2e.txt")"
+    fi
+}
+
+test_init_config_creates_private_file() {
+    local dir="$TMP/cfgdir" target mode
+    target="$dir/env.json"
+    if ! env OMLX_CONFIG_DIR="$dir" OMLX_SETTINGS_PATH="$TMP/none.json" OMLX_BIN="$BIN" \
+        bash "$ROOT/bash/init-config.sh" >"$TMP/init.txt" 2>&1; then
+        fail "init-config: crea el archivo externo en 0600" "$(cat "$TMP/init.txt")"
+        return
+    fi
+    mode=$(stat -f '%Lp' "$target" 2>/dev/null || stat -c '%a' "$target")
+    if [ "$mode" != "600" ]; then
+        fail "init-config: crea el archivo externo en 0600" "mode is $mode"
+    elif python3 -c 'import json,sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert "base_url" in data, data
+assert "api_key_from" in data, "the key must be referenced, not copied"
+assert "api_key" not in data, "the key must not be copied into the file"' "$target" 2>"$TMP/err"; then
+        pass "init-config: crea el archivo externo en 0600"
+    else
+        fail "init-config: crea el archivo externo en 0600" "$(cat "$TMP/err")"
+    fi
+}
+
+test_init_config_is_idempotent() {
+    local dir="$TMP/cfgdir2" before after
+    env OMLX_CONFIG_DIR="$dir" OMLX_SETTINGS_PATH="$TMP/none.json" OMLX_BIN="$BIN" \
+        bash "$ROOT/bash/init-config.sh" >/dev/null 2>&1
+    before=$(shasum "$dir/env.json" | cut -d' ' -f1)
+    env OMLX_CONFIG_DIR="$dir" OMLX_SETTINGS_PATH="$TMP/none.json" OMLX_BIN="$BIN" \
+        bash "$ROOT/bash/init-config.sh" >"$TMP/init2.txt" 2>&1
+    after=$(shasum "$dir/env.json" | cut -d' ' -f1)
+    if [ "$before" = "$after" ] && grep -q 'already exists' "$TMP/init2.txt"; then
+        pass "init-config: no pisa una config existente"
+    else
+        fail "init-config: no pisa una config existente" "$(cat "$TMP/init2.txt")"
+    fi
+}
+
+test_init_config_dry_run_writes_nothing() {
+    local dir="$TMP/cfgdir3"
+    if env OMLX_CONFIG_DIR="$dir" OMLX_SETTINGS_PATH="$TMP/none.json" OMLX_BIN="$BIN" \
+        bash "$ROOT/bash/init-config.sh" --dry-run >"$TMP/init3.txt" 2>&1 &&
+        [ ! -e "$dir/env.json" ]; then
+        pass "init-config --dry-run: no escribe nada"
+    else
+        fail "init-config --dry-run: no escribe nada" "$(cat "$TMP/init3.txt")"
+    fi
+}
+
 # ------------------------------------------------------------------ main ---
 
 printf '# omlx test suite\n'
@@ -408,6 +582,15 @@ export BASE_URL
 test_config_from_env_and_settings
 test_config_missing_reports_how_to_configure
 test_config_malformed_settings_is_named
+test_config_file_is_used
+test_config_env_beats_file
+test_config_api_key_from_pointer
+test_config_redacts_key_by_default
+test_config_malformed_file_is_named
+test_e2e_check_config_runs_without_server
+test_init_config_creates_private_file
+test_init_config_is_idempotent
+test_init_config_dry_run_writes_nothing
 test_models_table
 test_models_json
 test_models_unauthorized

@@ -22,7 +22,7 @@ usage: omlx serve [--host HOST] [--port PORT]
 
 flags:
         --host <HOST>   address to bind (default 127.0.0.1)
-    -p, --port <PORT>   port to bind (default 8010)
+    -p, --port <PORT>   port to bind (default 8010, or serve_port from the config file)
     -h, --help
 
 This proxy injects your OMLX api key and authenticates nobody: it is a local
@@ -31,7 +31,7 @@ helper, not a gateway. Keep it on loopback.
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut host = "127.0.0.1".to_string();
-    let mut port: u16 = 8010;
+    let mut port: Option<u16> = None;
 
     let mut index = 0;
     while index < args.len() {
@@ -46,10 +46,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "-p" | "--port" => {
                 index += 1;
                 let raw = args.get(index).ok_or_else(|| "--port needs a value".to_string())?;
-                port = raw
-                    .trim()
-                    .parse::<u16>()
-                    .map_err(|_| format!("invalid port {raw:?}"))?;
+                port = Some(
+                    raw.trim()
+                        .parse::<u16>()
+                        .map_err(|_| format!("invalid port {raw:?}"))?,
+                );
             }
             "-h" | "--help" => {
                 print!("{USAGE}");
@@ -61,6 +62,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     let config = Arc::new(config::resolve()?);
+    let port = port.or(config.serve_port).unwrap_or(8010);
     let listener = TcpListener::bind((host.as_str(), port))
         .map_err(|err| format!("cannot bind {host}:{port}: {err}"))?;
     let bound = listener

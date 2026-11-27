@@ -62,7 +62,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let prompt = prompt.join(" ");
 
     let config = config::resolve()?;
-    let model = match model {
+    let model = match model.or_else(|| config.model.clone()) {
         Some(model) => model,
         None => catalog::first_id(&config)?,
     };

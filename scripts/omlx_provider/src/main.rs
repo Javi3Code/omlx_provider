@@ -5,6 +5,7 @@
 mod catalog;
 mod chat;
 mod config;
+mod config_cmd;
 mod http;
 mod models;
 mod serve;
@@ -21,11 +22,13 @@ usage:
     omlx models [--json]
     omlx chat [--model ID] [--system TEXT] [--no-stream] [--json] <prompt...>
     omlx serve [--host HOST] [--port PORT]
+    omlx config [--json] [--show-key]
     omlx --version | --help
 
 configuration (first match wins):
     OMLX_BASE_URL, OMLX_API_KEY   explicit overrides
-    OMLX_SETTINGS_PATH            settings file (default ~/.omlx/settings.json)
+    OMLX_CONFIG                   config file (default ~/ai_suite/configs/omlx/env.json)
+    OMLX_SETTINGS_PATH            OMLX settings (default ~/.omlx/settings.json)
 ";
 
 fn main() -> ExitCode {
@@ -52,6 +55,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         "models" => models::run(rest),
         "chat" => chat::run(rest),
         "serve" => serve::run(rest),
+        "config" => config_cmd::run(rest),
         "-h" | "--help" | "help" => {
             print!("{USAGE}");
             Ok(())
