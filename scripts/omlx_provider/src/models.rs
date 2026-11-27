@@ -6,7 +6,7 @@ use crate::catalog;
 use crate::config;
 
 const USAGE: &str = "\
-usage: omlx models [--json]
+usage: omlx-client models [--json]
 
 flags:
     --json   print the upstream model objects as JSON (for scripts)
@@ -23,7 +23,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             other => {
-                return Err(format!("unexpected argument {other:?} for `omlx models`\n{USAGE}"));
+                return Err(format!("unexpected argument {other:?} for `omlx-client models`\n{USAGE}"));
             }
         }
     }
@@ -40,7 +40,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     if models.is_empty() {
-        eprintln!("omlx: no models reported by {}", config.base_url);
+        eprintln!("omlx-client: no models reported by {}", config.base_url);
     }
     print!("{}", catalog::table(&models));
     Ok(())

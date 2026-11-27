@@ -33,6 +33,26 @@ From a shell with `bash/omlx.bash` sourced, that is `omlx-sync`.
 - `apiKey` stays the dynamic lookup the file already had, so the key never lands
   in it in plain text
 
+## Reasoning capability: curated, never guessed
+
+Pi records `reasoning` per model, and the sync leaves it alone unless you wrote
+it. That is deliberate: OMLX does not advertise whether a model thinks. Checked
+`/admin/api/models/<id>/settings` — it carries sampling and offload knobs, no
+capability field — so deriving `reasoning: true` from the server would be
+guesswork.
+
+Set it by hand on the entry you care about:
+
+```json
+{ "id": "your-model-id", "name": "your-model-id", "reasoning": true }
+```
+
+The sync keeps that field (and its position) as long as the model still exists.
+
+Request-time control lives in the CLI, not in Pi's config: `omlx-client chat
+--no-thinking`, `--reasoning-effort`, `--thinking-budget`. Those change what our
+client sends; they do not change what Pi sends.
+
 ## Configuration
 
 | Variable | Meaning |

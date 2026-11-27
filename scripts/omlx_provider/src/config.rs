@@ -38,8 +38,6 @@ pub struct Config {
     pub config_file: Option<PathBuf>,
     /// Default model for `chat`, when the config file names one.
     pub model: Option<String>,
-    /// Default port for `serve`.
-    pub serve_port: Option<u16>,
     /// Endpoint names under the base URL.
     pub paths: Paths,
 }
@@ -50,7 +48,6 @@ pub struct Config {
 pub struct Paths {
     pub models: String,
     pub chat: String,
-    pub health: String,
 }
 
 impl Default for Paths {
@@ -58,7 +55,6 @@ impl Default for Paths {
         Self {
             models: "/models".to_string(),
             chat: "/chat/completions".to_string(),
-            health: "/healthz".to_string(),
         }
     }
 }
@@ -77,7 +73,6 @@ impl Paths {
         Paths {
             models: pick("models", &defaults.models),
             chat: pick("chat", &defaults.chat),
-            health: pick("health", &defaults.health),
         }
     }
 }
@@ -309,12 +304,6 @@ pub fn resolve() -> Result<Config, String> {
 
     let endpoint = parse_base_url(&base_url)?;
     let model = file.as_ref().and_then(|value| text_of(value, "model"));
-    let serve_port = file
-        .as_ref()
-        .and_then(|value| value.get("serve_port"))
-        .and_then(Value::as_u64)
-        .map(|port| port as u16);
-
     let paths = Paths::from_file(file.as_ref());
 
     Ok(Config {
@@ -325,7 +314,6 @@ pub fn resolve() -> Result<Config, String> {
         api_key_source,
         config_file: path,
         model,
-        serve_port,
         paths,
     })
 }
@@ -480,7 +468,6 @@ mod tests {
         let paths = Paths::from_file(None);
         assert_eq!(paths.models, "/models");
         assert_eq!(paths.chat, "/chat/completions");
-        assert_eq!(paths.health, "/healthz");
     }
 
     #[test]
@@ -489,7 +476,6 @@ mod tests {
         let paths = Paths::from_file(Some(&file));
         assert_eq!(paths.models, "/catalog");
         assert_eq!(paths.chat, "/complete");
-        assert_eq!(paths.health, "/healthz", "unspecified names keep their default");
     }
 
     #[test]

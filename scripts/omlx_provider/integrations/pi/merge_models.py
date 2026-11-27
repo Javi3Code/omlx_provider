@@ -160,6 +160,16 @@ def main():
     count = len(block["models"])
     changed = rendered != original_text
 
+    new_ids = [model["id"] for model in block["models"]]
+    added = [identifier for identifier in new_ids if identifier not in previous_models]
+    removed = [identifier for identifier in previous_models if identifier not in new_ids]
+
+    def report_changes():
+        if added:
+            print("  added:   " + ", ".join(added))
+        if removed:
+            print("  removed: " + ", ".join(removed))
+
     if args.dry_run:
         state = "would change" if changed else "no change"
         print("sync-models: dry-run, %d model(s), %s (%s)" % (count, state, args.target))
@@ -182,6 +192,7 @@ def main():
 
     write_atomic(args.target, rendered, mode)
     print("sync-models: updated %s (%d models)" % (args.target, count))
+    report_changes()
     return 0
 
 

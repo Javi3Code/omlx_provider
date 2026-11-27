@@ -20,7 +20,7 @@
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BIN="${OMLX_BIN:-$ROOT/target/release/omlx}"
+BIN="${OMLX_BIN:-$ROOT/target/release/omlx-client}"
 
 TMP=$(mktemp -d) || exit 1
 case "$TMP" in
@@ -243,68 +243,6 @@ if env OMLX_BIN="$BIN" bash -c 'source "$1/bash/omlx.bash"; omlx-models' _ "$ROO
 else
     fail "omlx-models lista modelos" "$(cat "$TMP/bash-models.txt")"
 fi
-
-# ------------------------------------------------------------- proxy  ----
-
-say "proxy OpenAI-compatible"
-PORT=$(python3 -c 'import socket
-s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
-"$BIN" serve --port "$PORT" >"$TMP/serve.log" 2>&1 &
-SERVE_PID=$!
-
-ready=0
-i=0
-while [ "$i" -lt 100 ]; do
-    if curl -s -o /dev/null -m 1 "http://127.0.0.1:$PORT$HEALTH_PATH"; then
-        ready=1
-        break
-    fi
-    i=$((i + 1))
-    sleep 0.1
-done
-
-if [ "$ready" -eq 1 ]; then
-    pass "serve arranca en 127.0.0.1:$PORT"
-    if curl -s -m 10 "http://127.0.0.1:$PORT$HEALTH_PATH" >"$TMP/health.json" &&
-        grep -q '"status":"ok"' "$TMP/health.json"; then
-        pass "serve /healthz reporta ok"
-    else
-        fail "serve /healthz reporta ok" "$(cat "$TMP/health.json" 2>/dev/null)"
-    fi
-    if curl -s -m 15 "http://127.0.0.1:$PORT$API_PREFIX/models" >"$TMP/proxy-models.json" &&
-        grep -q "$MODEL" "$TMP/proxy-models.json"; then
-        pass "serve proxya $API_PREFIX/models"
-    else
-        fail "serve proxya $API_PREFIX/models" "$(head -c 200 "$TMP/proxy-models.json" 2>/dev/null)"
-    fi
-    python3 - "$TMP/request.json" "$MODEL" "$PROMPT" <<'PY'
-import json, sys
-path, model, prompt = sys.argv[1], sys.argv[2], sys.argv[3]
-json.dump({"model": model, "messages": [{"role": "user", "content": prompt}], "stream": True},
-          open(path, "w", encoding="utf-8"))
-PY
-    if curl -s -N -m 240 -H 'Content-Type: application/json' \
-        -H 'Authorization: Bearer E2E-CLIENT-SECRET' \
-        --data-binary "@$TMP/request.json" \
-        "http://127.0.0.1:$PORT$API_PREFIX/chat/completions" >"$TMP/proxy-sse.txt" 2>"$TMP/proxy-sse.err"; then
-        if grep -q 'data: ' "$TMP/proxy-sse.txt" && grep -q '\[DONE\]' "$TMP/proxy-sse.txt"; then
-            pass "serve reenvia streaming SSE real"
-        else
-            fail "serve reenvia streaming SSE real" "$(head -c 200 "$TMP/proxy-sse.txt")"
-        fi
-        if grep -q 'E2E-CLIENT-SECRET' "$TMP/proxy-sse.txt"; then
-            fail "serve no filtra el header del cliente" "el secreto del cliente aparecio en la respuesta"
-        else
-            pass "serve no filtra el header del cliente"
-        fi
-    else
-        fail "serve reenvia streaming SSE real" "$(cat "$TMP/proxy-sse.err")"
-    fi
-else
-    fail "serve arranca" "$(tail -3 "$TMP/serve.log")"
-fi
-kill "$SERVE_PID" 2>/dev/null
-wait "$SERVE_PID" 2>/dev/null
 
 # -------------------------------------------------------------- sync  ----
 

@@ -5,7 +5,7 @@
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BIN="${OMLX_TEST_BIN:-$ROOT/target/release/omlx}"
+BIN="${OMLX_TEST_BIN:-$ROOT/target/release/omlx-client}"
 FAKE="$ROOT/tests/fake_omlx.py"
 
 # Scratch lives outside the repository so it can never enter the diff.
@@ -24,18 +24,15 @@ mkdir -p "$HOME"
 # The fake upstream's prefix. One place, so the suite never assumes /v1
 # implicitly; tests/run.sh's path tests exercise other prefixes on purpose.
 PREFIX="/v1"
-HEALTH="/healthz"
 
 PASS=0
 FAIL=0
 FAILED=""
 
 FAKE_PID=""
-SERVE_PID=""
 EXTRA_PID=""
 
 cleanup() {
-    [ -n "$SERVE_PID" ] && kill "$SERVE_PID" 2>/dev/null
     [ -n "$EXTRA_PID" ] && kill "$EXTRA_PID" 2>/dev/null
     [ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null
     rm -rf "$TMP"
@@ -66,6 +63,8 @@ start_fake() {
     FAKE_PORT=$(free_port)
     export OMLX_FAKE_API_KEY="testkey"
     export OMLX_FAKE_AUTH_LOG="$TMP/auth.log"
+    # Every request body is recorded here; tests assert what the client sends.
+    export OMLX_FAKE_BODY_LOG="$TMP/body.json"
     : >"$TMP/auth.log"
     python3 "$FAKE" "$FAKE_PORT" >"$TMP/fake.out" 2>"$TMP/fake.err" &
     FAKE_PID=$!
@@ -117,7 +116,7 @@ start_extra_fake() {
 }
 
 test_custom_api_prefix() {
-    local url out code proxied foreign i
+    local url out code i
     if ! start_extra_fake "/openai/v2"; then
         fail "paths: works under a base path other than $PREFIX" "could not start the fake"
         return
@@ -136,32 +135,6 @@ test_custom_api_prefix() {
         pass "paths: chat works under a base path other than $PREFIX"
     else
         fail "paths: chat works under a base path other than $PREFIX" "exit $code: $out $(cat "$TMP/err")"
-    fi
-
-    SERVE_PORT=$(free_port)
-    env OMLX_BASE_URL="$url" OMLX_API_KEY="testkey" \
-        "$BIN" serve --port "$SERVE_PORT" >"$TMP/serve-extra.log" 2>&1 &
-    SERVE_PID=$!
-    i=0
-    while [ "$i" -lt 200 ]; do
-        if curl -s -o /dev/null -m 1 "http://127.0.0.1:$SERVE_PORT/openai/v2/models"; then
-            break
-        fi
-        i=$((i + 1))
-        sleep 0.05
-    done
-
-    proxied=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$SERVE_PORT/openai/v2/models")
-    foreign=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$SERVE_PORT$PREFIX/models")
-    kill "$SERVE_PID" 2>/dev/null
-    wait "$SERVE_PID" 2>/dev/null
-    SERVE_PID=""
-
-    if [ "$proxied" = "200" ] && [ "$foreign" = "404" ]; then
-        pass "paths: serve proxies the configured prefix and refuses the others"
-    else
-        fail "paths: serve proxies the configured prefix and refuses the others" \
-            "configured prefix -> $proxied (want 200), /v1 -> $foreign (want 404)"
     fi
 
     kill "$EXTRA_PID" 2>/dev/null
@@ -260,6 +233,90 @@ test_config_malformed_settings_is_named() {
     fi
 }
 
+test_chat_sends_reasoning_and_sampling() {
+    local body="$TMP/body.json" code
+    env OMLX_FAKE_BODY_LOG="$body" OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
+        "$BIN" chat --no-stream --no-thinking --reasoning-effort high --thinking-budget 64 \
+        --max-tokens 5 --temperature 0.2 --top-p 0.9 --top-k 10 --seed 7 --stop END "ping" \
+        >/dev/null 2>"$TMP/err"
+    code=$?
+    if [ "$code" -ne 0 ]; then
+        fail "chat: exposes reasoning and sampling flags" "exit $code: $(cat "$TMP/err")"
+        return
+    fi
+    if python3 - "$body" <<'PY2'
+import json, sys
+sent = json.load(open(sys.argv[1], encoding="utf-8"))
+expected = {
+    "enable_thinking": False,
+    "reasoning_effort": "high",
+    "thinking_budget": 64,
+    "max_tokens": 5,
+    "temperature": 0.2,
+    "top_p": 0.9,
+    "top_k": 10,
+    "seed": 7,
+    "stop": ["END"],
+}
+for key, want in expected.items():
+    got = sent.get(key)
+    assert got == want, "%s: sent %r, want %r" % (key, got, want)
+PY2
+    then
+        pass "chat: exposes reasoning and sampling flags"
+    else
+        fail "chat: exposes reasoning and sampling flags" "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])))' "$body" 2>/dev/null | head -c 300)"
+    fi
+}
+
+test_chat_stats_reports_usage() {
+    local out err code
+    out=$(env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" "$BIN" chat --no-stream --stats "ping" 2>"$TMP/stats.err")
+    code=$?
+    err=$(cat "$TMP/stats.err")
+    if [ "$code" -ne 0 ]; then
+        fail "chat --stats: reports tokens and speed" "exit $code: $err"
+    elif [ "$out" != "Hola, mundo|ping" ]; then
+        fail "chat --stats: reports tokens and speed" "stdout changed: $out"
+    elif ! printf '%s' "$err" | grep -q '14 prompt' || ! printf '%s' "$err" | grep -q '149.3 tok/s'; then
+        fail "chat --stats: reports tokens and speed" "stderr: $err"
+    else
+        pass "chat --stats: reports tokens and speed"
+    fi
+}
+
+test_chat_stats_asks_for_usage_when_streaming() {
+    local body="$TMP/body.json" err
+    env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
+        "$BIN" chat --stats "ping" >/dev/null 2>"$TMP/stats-stream.err"
+    err=$(cat "$TMP/stats-stream.err")
+    if python3 -c 'import json,sys
+sent = json.load(open(sys.argv[1], encoding="utf-8"))
+assert sent.get("stream") is True, sent.get("stream")
+assert (sent.get("stream_options") or {}).get("include_usage") is True, sent.get("stream_options")' "$body" 2>"$TMP/err"; then
+        if printf '%s' "$err" | grep -q 'tok/s'; then
+            pass "chat --stats: pide usage en streaming y lo reporta"
+        else
+            fail "chat --stats: pide usage en streaming y lo reporta" "stderr: $err"
+        fi
+    else
+        fail "chat --stats: pide usage en streaming y lo reporta" "$(cat "$TMP/err")"
+    fi
+}
+
+test_chat_rejects_bad_values() {
+    local code err
+    err=$(env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" "$BIN" chat --max-tokens abc "ping" 2>&1 >/dev/null)
+    code=$?
+    if [ "$code" -eq 0 ]; then
+        fail "chat: rejects a non-numeric flag value" "exited 0"
+    elif printf '%s' "$err" | grep -q 'max-tokens'; then
+        pass "chat: rejects a non-numeric flag value"
+    else
+        fail "chat: rejects a non-numeric flag value" "stderr: $err"
+    fi
+}
+
 # ---------------------------------------------------------------- models ---
 
 test_models_table() {
@@ -307,6 +364,41 @@ test_models_unauthorized() {
     fi
 }
 
+test_stats_prints_counters() {
+    local out
+    out=$(cli stats 2>&1)
+    if printf '%s' "$out" | grep -q '83' && printf '%s' "$out" | grep -q '164.5 tok/s' \
+        && printf '%s' "$out" | grep -q '97.6%'; then
+        pass "stats: prints requests, throughput and cache hit rate"
+    else
+        fail "stats: prints requests, throughput and cache hit rate" "$out"
+    fi
+}
+
+test_stats_json_includes_usage() {
+    local out
+    out=$(cli stats --json --usage 2>&1)
+    if printf '%s' "$out" | python3 -c 'import json,sys
+data = json.load(sys.stdin)
+assert data["stats"]["total_requests"] == 83, data["stats"]
+assert data["usage"]["totals"]["requests"] == 92, data["usage"]' 2>"$TMP/err"; then
+        pass "stats --json --usage: both payloads"
+    else
+        fail "stats --json --usage: both payloads" "$(cat "$TMP/err") :: $out"
+    fi
+}
+
+test_stats_unknown_flag() {
+    local code err
+    err=$(cli stats --nope 2>&1 >/dev/null)
+    code=$?
+    if [ "$code" -ne 0 ] && printf '%s' "$err" | grep -q 'nope'; then
+        pass "stats: rejects an unknown flag"
+    else
+        fail "stats: rejects an unknown flag" "exit $code: $err"
+    fi
+}
+
 # ------------------------------------------------------------------ chat ---
 
 test_chat_streams_text() {
@@ -348,7 +440,8 @@ test_chat_falls_back_when_upstream_ignores_stream() {
     fi
 }
 
-test_chat_model_flag() {    local out code
+test_chat_model_flag() {
+    local out code
     out=$(cli chat --json --no-stream --model fake-vision "ping" 2>"$TMP/err")
     code=$?
     if [ "$code" -ne 0 ]; then
@@ -357,153 +450,6 @@ test_chat_model_flag() {    local out code
         pass "chat --json: exposes chosen model in raw response"
     else
         fail "chat --json: exposes chosen model in raw response" "output: $out"
-    fi
-}
-
-# ----------------------------------------------------------------- serve ---
-
-start_serve() {
-    SERVE_PORT=$(free_port)
-    env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
-        "$BIN" serve --port "$SERVE_PORT" >"$TMP/serve.out" 2>"$TMP/serve.err" &
-    SERVE_PID=$!
-    local i=0
-    while [ "$i" -lt 200 ]; do
-        if curl -s -o /dev/null -m 1 "http://127.0.0.1:$SERVE_PORT$HEALTH"; then
-            return 0
-        fi
-        i=$((i + 1))
-        sleep 0.05
-    done
-    return 1
-}
-
-test_serve_healthz() {
-    local body code
-    body=$(curl -s -m 5 -w '\n%{http_code}' "http://127.0.0.1:$SERVE_PORT$HEALTH")
-    code=$(printf '%s' "$body" | tail -1)
-    if [ "$code" = "200" ] && printf '%s' "$body" | grep -q '"status":"ok"'; then
-        pass "serve: /healthz reports ok"
-    else
-        fail "serve: /healthz reports ok" "http $code body: $body"
-    fi
-}
-
-test_serve_injects_auth() {
-    local code seen
-    : >"$TMP/auth.log"
-    code=$(curl -s -m 5 -o "$TMP/proxy-models.json" -w '%{http_code}' \
-        "http://127.0.0.1:$SERVE_PORT$PREFIX/models")
-    seen=$(tail -1 "$TMP/auth.log" 2>/dev/null)
-    if [ "$code" != "200" ]; then
-        fail "serve: injects the upstream api key" "http $code"
-    elif [ "$seen" != "Bearer testkey" ]; then
-        fail "serve: injects the upstream api key" "upstream saw: '$seen'"
-    elif ! grep -q 'fake-small' "$TMP/proxy-models.json"; then
-        fail "serve: injects the upstream api key" "body: $(cat "$TMP/proxy-models.json")"
-    else
-        pass "serve: injects the upstream api key"
-    fi
-}
-
-check_sse_body() {
-    # $1 = body file, $2 = label
-    if python3 - "$1" <<'PY'
-import json, sys
-raw = open(sys.argv[1], "r", encoding="utf-8", errors="replace").read()
-if "\r\n" in raw and "data: " not in raw:
-    raise SystemExit("chunk framing not decoded")
-text = ""
-done = False
-for line in raw.splitlines():
-    if not line.strip():
-        continue
-    if not line.startswith("data: "):
-        raise SystemExit("unexpected line: %r" % line)
-    payload = line[len("data: "):]
-    if payload == "[DONE]":
-        done = True
-        continue
-    event = json.loads(payload)
-    text += event["choices"][0]["delta"].get("content", "")
-if not done:
-    raise SystemExit("missing [DONE]")
-if text != "Hola, mundo":
-    raise SystemExit("text was %r" % text)
-PY
-    then
-        pass "$2"
-    else
-        fail "$2" "body: $(head -c 400 "$1")"
-    fi
-}
-
-test_serve_stream_chunked_passthrough() {
-    local code
-    code=$(curl -s -m 10 -o "$TMP/sse-chunked.txt" -w '%{http_code}' \
-        -H 'Content-Type: application/json' \
-        -d '{"model":"fake-small","messages":[{"role":"user","content":"ping"}],"stream":true}' \
-        "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions")
-    if [ "$code" != "200" ]; then
-        fail "serve: streaming passthrough (chunked upstream)" "http $code"
-    else
-        check_sse_body "$TMP/sse-chunked.txt" "serve: streaming passthrough (chunked upstream)"
-    fi
-}
-
-test_serve_stream_content_length_passthrough() {
-    local code
-    code=$(curl -s -m 10 -o "$TMP/sse-length.txt" -w '%{http_code}' \
-        -H 'Content-Type: application/json' \
-        -d '{"model":"fake-small","messages":[{"role":"user","content":"ping"}],"stream":true}' \
-        "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions?framing=length")
-    if [ "$code" != "200" ]; then
-        fail "serve: streaming passthrough (content-length upstream)" "http $code"
-    else
-        check_sse_body "$TMP/sse-length.txt" "serve: streaming passthrough (content-length upstream)"
-    fi
-}
-
-test_serve_forwards_json_body() {
-    local code
-    code=$(curl -s -m 10 -o "$TMP/json-body.json" -w '%{http_code}' \
-        -H 'Content-Type: application/json' \
-        -d '{"model":"fake-small","messages":[{"role":"user","content":"hola desde el proxy"}],"stream":false}' \
-        "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions")
-    if [ "$code" != "200" ]; then
-        fail "serve: forwards JSON requests and returns JSON" "http $code"
-    elif grep -q 'hola desde el proxy' "$TMP/json-body.json"; then
-        pass "serve: forwards JSON requests and returns JSON"
-    else
-        fail "serve: forwards JSON requests and returns JSON" "body: $(cat "$TMP/json-body.json")"
-    fi
-}
-
-test_serve_replaces_client_auth() {
-    local code seen
-    : >"$TMP/auth.log"
-    code=$(curl -s -m 5 -o "$TMP/proxy-auth.json" -w '%{http_code}' \
-        -H 'Authorization: Bearer CLIENT-SECRET' \
-        "http://127.0.0.1:$SERVE_PORT$PREFIX/models")
-    seen=$(tail -1 "$TMP/auth.log" 2>/dev/null)
-    if [ "$code" != "200" ]; then
-        fail "serve: replaces a client Authorization header" "http $code"
-    elif [ "$seen" != "Bearer testkey" ]; then
-        fail "serve: replaces a client Authorization header" "upstream saw: '$seen'"
-    elif grep -q 'CLIENT-SECRET' "$TMP/proxy-auth.json" "$TMP/serve.err" 2>/dev/null; then
-        fail "serve: replaces a client Authorization header" "client secret echoed back"
-    else
-        pass "serve: replaces a client Authorization header"
-    fi
-}
-
-test_serve_unknown_path() {
-    local code
-    code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$SERVE_PORT/nope")
-    if [ "$code" = "404" ]; then
-        pass "serve: unknown path returns 404"
-    else
-        fail "serve: unknown path returns 404" "http $code"
     fi
 }
 
@@ -529,7 +475,7 @@ PY2
 
 test_config_file_is_used() {
     local fixture="$TMP/env-file.json" out err
-    write_config_fixture "$fixture" "base_url=$BASE_URL" api_key=testkey model=fake-small serve_port=8099
+    write_config_fixture "$fixture" "base_url=$BASE_URL" api_key=testkey model=fake-small
     out=$(env -u OMLX_BASE_URL -u OMLX_API_KEY OMLX_CONFIG="$fixture" OMLX_SETTINGS_PATH="$TMP/none.json" \
         "$BIN" config --json 2>"$TMP/err")
     err=$(cat "$TMP/err")
@@ -544,7 +490,7 @@ assert data["base_url"] == sys.argv[3], data["base_url"]
 assert data["base_url_source"] == sys.argv[2], data["base_url_source"]
 assert data["api_key_present"] is True, data
 assert data["model"] == "fake-small", data["model"]
-assert data["serve_port"] == 8099, data["serve_port"]' "$out" "$fixture" "$BASE_URL" 2>"$TMP/parse.err"; then
+assert "paths" in data, data' "$out" "$fixture" "$BASE_URL" 2>"$TMP/parse.err"; then
         if env -u OMLX_BASE_URL -u OMLX_API_KEY OMLX_CONFIG="$fixture" OMLX_SETTINGS_PATH="$TMP/none.json" \
             "$BIN" models --json 2>/dev/null | grep -q 'fake-small'; then
             pass "config: the external file supplies the settings"
@@ -741,22 +687,18 @@ test_publish_check_detects_deny_terms
 test_models_table
 test_models_json
 test_models_unauthorized
+test_stats_prints_counters
+test_stats_json_includes_usage
+test_stats_unknown_flag
 test_chat_streams_text
 test_chat_no_stream_forwards_body
 test_chat_falls_back_when_upstream_ignores_stream
 test_chat_model_flag
+test_chat_sends_reasoning_and_sampling
+test_chat_stats_reports_usage
+test_chat_stats_asks_for_usage_when_streaming
+test_chat_rejects_bad_values
 
-if start_serve; then
-    test_serve_healthz
-    test_serve_injects_auth
-    test_serve_replaces_client_auth
-    test_serve_stream_chunked_passthrough
-    test_serve_stream_content_length_passthrough
-    test_serve_forwards_json_body
-    test_serve_unknown_path
-else
-    fail "serve: starts and answers /healthz" "$(cat "$TMP/serve.err" 2>/dev/null)"
-fi
 
 # The extension suite lives beside the CLI suite and is optional on its own.
 if [ -f "$ROOT/tests/run-bash.sh" ]; then

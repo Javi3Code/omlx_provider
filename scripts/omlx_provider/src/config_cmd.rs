@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::config::{self, Config};
 
 const USAGE: &str = "\
-usage: omlx config [--json] [--show-key]
+usage: omlx-client config [--json] [--show-key]
 
 flags:
     --json        machine-readable output, for jq / yq / scripts
@@ -87,18 +87,10 @@ fn render_json(config: &Config, show_key: bool) -> String {
         },
     );
     map.insert(
-        "serve_port".to_string(),
-        match config.serve_port {
-            Some(port) => Value::Number(port.into()),
-            None => Value::Null,
-        },
-    );
-    map.insert(
         "paths".to_string(),
         serde_json::json!({
             "models": config.paths.models,
             "chat": config.paths.chat,
-            "health": config.paths.health,
         }),
     );
     Value::Object(map).to_string()
@@ -120,12 +112,5 @@ fn render_human(config: &Config) {
         Some(model) => println!("default model: {model}"),
         None => println!("default model: (first one the server reports)"),
     }
-    match config.serve_port {
-        Some(port) => println!("serve port:    {port}"),
-        None => println!("serve port:    8010 (default)"),
-    }
-    println!(
-        "paths:         {} {} {}",
-        config.paths.models, config.paths.chat, config.paths.health
-    );
+    println!("paths:         {} {}", config.paths.models, config.paths.chat);
 }

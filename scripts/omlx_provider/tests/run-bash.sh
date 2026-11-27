@@ -6,7 +6,7 @@
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BIN="${1:-$ROOT/target/release/omlx}"
+BIN="${1:-$ROOT/target/release/omlx-client}"
 BASE_URL="${2:-}"
 
 TMP=$(mktemp -d) || exit 1
@@ -176,6 +176,19 @@ assert models["fake-small"]["name"] == "Mi nombre curado", models["fake-small"]'
         pass "sync: keeps curated names of surviving models"
     else
         fail "sync: keeps curated names of surviving models" "$(cat "$TMP/err")"
+    fi
+}
+
+test_sync_reports_model_changes() {
+    local out
+    make_models_json
+    out=$(run_sync 2>&1)
+    if printf '%s' "$out" | grep -q 'added:.*fake-small' \
+        && printf '%s' "$out" | grep -q 'added:.*fake-vision' \
+        && printf '%s' "$out" | grep -q 'removed:.*stale-model'; then
+        pass "sync: reports which models were added and removed"
+    else
+        fail "sync: reports which models were added and removed" "$out"
     fi
 }
 
@@ -481,6 +494,7 @@ test_sync_updates_provider
 test_sync_is_idempotent
 test_sync_keeps_curated_names
 test_sync_creates_backup
+test_sync_reports_model_changes
 test_sync_dry_run
 test_sync_creates_missing_file
 test_sync_stderr_is_clean

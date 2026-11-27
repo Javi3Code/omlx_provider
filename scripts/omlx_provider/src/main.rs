@@ -8,7 +8,7 @@ mod config;
 mod config_cmd;
 mod http;
 mod models;
-mod serve;
+mod stats;
 mod sse;
 
 use std::process::ExitCode;
@@ -19,11 +19,11 @@ const USAGE: &str = "\
 omlx — lightweight client for a local OMLX server
 
 usage:
-    omlx models [--json]
-    omlx chat [--model ID] [--system TEXT] [--no-stream] [--json] <prompt...>
-    omlx serve [--host HOST] [--port PORT]
-    omlx config [--json] [--show-key]
-    omlx --version | --help
+    omlx-client chat [--model ID] [--system TEXT] [--no-stream] [--json] <prompt...>
+    omlx-client models [--json]
+    omlx-client stats [--json] [--usage]
+    omlx-client config [--json] [--show-key]
+    omlx-client --version | --help
 
 configuration (first match wins):
     OMLX_BASE_URL, OMLX_API_KEY   explicit overrides
@@ -36,7 +36,7 @@ fn main() -> ExitCode {
     match dispatch(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("omlx: {err}");
+            eprintln!("omlx-client: {err}");
             ExitCode::from(1)
         }
     }
@@ -53,15 +53,15 @@ fn dispatch(args: &[String]) -> Result<(), String> {
     let rest = &args[1..];
     match command {
         "models" => models::run(rest),
+        "stats" => stats::run(rest),
         "chat" => chat::run(rest),
-        "serve" => serve::run(rest),
         "config" => config_cmd::run(rest),
         "-h" | "--help" | "help" => {
             print!("{USAGE}");
             Ok(())
         }
         "-V" | "--version" | "version" => {
-            println!("omlx {VERSION}");
+            println!("omlx-client {VERSION}");
             Ok(())
         }
         other => Err(format!("unknown subcommand {other:?}\n\n{USAGE}")),

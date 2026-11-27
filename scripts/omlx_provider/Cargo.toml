@@ -1,9 +1,9 @@
 [package]
-name = "omlx"
+name = "omlx-client"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.74"
-description = "Lightweight CLI and OpenAI-compatible proxy for a local OMLX server"
+description = "Augments the OMLX CLI: chat with reasoning control, model discovery, stats and Pi config sync"
 license = "MIT"
 readme = "README.md"
 

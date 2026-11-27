@@ -15,7 +15,7 @@
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BIN="${OMLX_BIN:-$ROOT/target/release/omlx}"
+BIN="${OMLX_BIN:-$ROOT/target/release/omlx-client}"
 TARGET_DIR="${OMLX_CONFIG_DIR:-$HOME/ai_suite/configs/omlx}"
 TARGET="$TARGET_DIR/env.json"
 SETTINGS="${OMLX_SETTINGS_PATH:-$HOME/.omlx/settings.json}"

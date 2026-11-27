@@ -22,15 +22,15 @@ _omlx_bin() {
     fi
     local candidate
     for candidate in \
-        "$OMLX_PROVIDER_ROOT/target/release/omlx" \
-        "$OMLX_PROVIDER_ROOT/target/debug/omlx"; do
+        "$OMLX_PROVIDER_ROOT/target/release/omlx-client" \
+        "$OMLX_PROVIDER_ROOT/target/debug/omlx-client"; do
         if [ -x "$candidate" ]; then
             printf '%s\n' "$candidate"
             return 0
         fi
     done
-    if command -v omlx >/dev/null 2>&1; then
-        command -v omlx
+    if command -v omlx-client >/dev/null 2>&1; then
+        command -v omlx-client
         return 0
     fi
     return 1
@@ -39,7 +39,7 @@ _omlx_bin() {
 omlx() {
     local bin
     if ! bin=$(_omlx_bin); then
-        printf 'omlx: no binary found. Build it with: cargo build --release --manifest-path %s/Cargo.toml\n' \
+        printf 'omlx-client: no binary found. Build it with: cargo build --release --manifest-path %s/Cargo.toml\n' \
             "$OMLX_PROVIDER_ROOT" >&2
         return 127
     fi

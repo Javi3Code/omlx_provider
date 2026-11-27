@@ -66,13 +66,13 @@ resolve_bin() {
         return 0
     fi
     local candidate
-    for candidate in "$ROOT/target/release/omlx" "$ROOT/target/debug/omlx"; do
+    for candidate in "$ROOT/target/release/omlx-client" "$ROOT/target/debug/omlx-client"; do
         if [ -x "$candidate" ]; then
             printf '%s\n' "$candidate"
             return 0
         fi
     done
-    command -v omlx 2>/dev/null
+    command -v omlx-client 2>/dev/null
 }
 
 resolve_base_url() {
@@ -106,7 +106,7 @@ main() {
     local bin base_url target
     bin=$(resolve_bin)
     if [ -z "$bin" ]; then
-        printf 'sync-models: no omlx binary. Build it: cargo build --release --manifest-path %s/Cargo.toml\n' \
+        printf 'sync-models: no omlx-client binary. Build it: cargo build --release --manifest-path %s/Cargo.toml\n' \
             "$ROOT/Cargo.toml" >&2
         return 127
     fi

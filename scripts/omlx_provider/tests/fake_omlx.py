@@ -23,6 +23,18 @@ AUTH_LOG = os.environ.get("OMLX_FAKE_AUTH_LOG", "")
 ALLOW_ANON = os.environ.get("OMLX_FAKE_ALLOW_ANON") == "1"
 # OMLX_FAKE_MODELS_MODE=empty reports no models, like a server with nothing loaded.
 EMPTY_MODELS = os.environ.get("OMLX_FAKE_MODELS_MODE") == "empty"
+# Records the last request body so tests can assert what the client actually sent.
+BODY_LOG = os.environ.get("OMLX_FAKE_BODY_LOG", "")
+
+USAGE = {
+    "prompt_tokens": 14,
+    "completion_tokens": 8,
+    "total_tokens": 22,
+    "completion_tokens_details": {"reasoning_tokens": 0},
+    "time_to_first_token": 0.03,
+    "total_time": 0.09,
+    "generation_tokens_per_second": 149.32,
+}
 
 # The fake upstream can live under any prefix and use any endpoint names, so the
 # suite can prove that nothing in the client is tied to /v1, /models or
@@ -110,8 +122,35 @@ class Handler(BaseHTTPRequestHandler):
         return [event.encode("utf-8") for event in events]
 
     # -- routes ----------------------------------------------------------
+    ADMIN_STATS = {
+        "total_requests": 83,
+        "total_prompt_tokens": 2629467,
+        "total_completion_tokens": 20227,
+        "total_cached_tokens": 2567581,
+        "cache_efficiency": 97.6,
+        "avg_generation_tps": 164.5,
+        "uptime_seconds": 11495.1,
+    }
+    ADMIN_USAGE = {
+        "range": "today",
+        "totals": {"requests": 92, "prompt_tokens": 2727969, "completion_tokens": 48073},
+        "dropped_requests": 0,
+    }
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if path == "/admin/api/stats":
+            if not self._authorized():
+                self._send_unauthorized()
+                return
+            self._send_json(200, self.ADMIN_STATS)
+            return
+        if path == "/admin/api/usage":
+            if not self._authorized():
+                self._send_unauthorized()
+                return
+            self._send_json(200, self.ADMIN_USAGE)
+            return
         if path != MODELS_PATH:
             self._send_json(404, {"error": {"message": "not found", "type": "invalid_request"}})
             return
@@ -126,6 +165,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": {"message": "not found", "type": "invalid_request"}})
             return
         body = self._read_body()
+        if BODY_LOG:
+            with open(BODY_LOG, "w", encoding="utf-8") as handle:
+                handle.write(body.decode("utf-8", "replace"))
         if not self._authorized():
             self._send_unauthorized()
             return
@@ -141,7 +183,8 @@ class Handler(BaseHTTPRequestHandler):
                 user_text = message.get("content") or ""
 
         if request.get("stream") and request.get("model") != "fake-json":
-            self._send_stream(query)
+            include_usage = bool((request.get("stream_options") or {}).get("include_usage"))
+            self._send_stream(query, include_usage)
             return
 
         self._send_json(
@@ -157,11 +200,14 @@ class Handler(BaseHTTPRequestHandler):
                         "finish_reason": "stop",
                     }
                 ],
+                "usage": USAGE,
             },
         )
 
-    def _send_stream(self, query):
+    def _send_stream(self, query, include_usage=False):
         events = self._sse_events()
+        if include_usage:
+            events.insert(-1, ("data: " + json.dumps({"choices": [], "usage": USAGE}) + "\n\n").encode("utf-8"))
         if "framing=length" in query:
             body = b"".join(events)
             self.send_response(200)

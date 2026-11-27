@@ -5,35 +5,49 @@
 <h1 align="center">omlx_provider</h1>
 
 <p align="center">
-A tiny client and OpenAI-compatible proxy for a local OMLX model server.<br>
-One binary · one direct dependency (`serde_json`) · six crates compiled · no runtime
+What the OMLX CLI does not do: prompt from the terminal with real reasoning control,<br>
+see the numbers, and keep an agent's provider list in sync.<br>
+One binary · one direct dependency (`serde_json`) · no runtime
 </p>
 
 ```bash
-cargo build --release     # -> target/release/omlx, ~400 KB
-./tests/run.sh            # 30 checks, no server, no network
+cargo build --release     # -> target/release/omlx-client
+./tests/run.sh            # 31 checks, no server, no network
 ```
 
 ---
 
 ## Why
 
-OMLX already speaks the OpenAI wire format, but the key, the port and the model
-ids live in its own settings file. Copying them into every agent rots as soon as a
-model is renamed. This resolves them once, from a config file that stays outside
-your repositories.
+OMLX 0.8 already ships a CLI (`omlx start|serve|launch|…`) and an OpenAI-compatible
+server. This does **not** replace either. It fills the gaps: there is no `chat`, no
+per-request reasoning control from a shell, no usage summary, and nothing that
+keeps Pi's provider list aligned with what the server is actually serving.
+
+The binary is called `omlx-client` on purpose: naming it `omlx` would shadow the
+server's own CLI on `PATH`.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `omlx models [--json]` | what the server is serving |
-| `omlx chat "<prompt>"` | one prompt, streamed over SSE · `--model` `--system` `--no-stream` `--json` |
-| `omlx serve [--port 8010]` | OpenAI-compatible endpoint that injects the key · `GET /healthz` |
-| `omlx config [--json] [--show-key]` | which layer supplied each setting · key redacted by default |
+| `omlx-client chat "<prompt>"` | one prompt, streamed · `--stats` prints tokens, tok/s and ttft |
+| `omlx-client models [--json]` | what the server is serving |
+| `omlx-client config [--json] [--show-key]` | which layer supplied each setting · key redacted |
+| `omlx-client stats` | requests, tokens, cache hit rate and average throughput from the server |
+
+Reasoning and sampling, passed through to OMLX's own parameters:
+
+```bash
+omlx-client chat --no-thinking "quick answer, no deliberation"
+omlx-client chat --reasoning-effort high --thinking-budget 512 "think this through"
+omlx-client chat --max-tokens 200 --temperature 0.2 --top-p 0.9 --seed 7 \
+  --stop END "deterministic-ish"
+omlx-client chat --stats --json "raw response, plus the numbers on stderr"
+```
 
 Optional shell commands: `source bash/omlx.bash` → `omlx-models`, `omlx-chat`,
-`omlx-health`, plus `omlx-sync` when the Pi integration is installed.
+`omlx-health`, and `omlx-sync` when the Pi integration is installed.
 
 ## Configuration
 
@@ -50,14 +64,13 @@ bash bash/init-config.sh      # writes ~/ai_suite/configs/omlx/env.json, mode 06
 ```
 
 Example of what that command writes on a default install: the values below are
-the documented defaults, and `model` is filled in only if the server answers.
+the documented defaults, and `model` is filled in only if the server answers:
 
 ```json
 {
   "base_url": "http://127.0.0.1:8000/v1",
   "api_key_from": "~/.omlx/settings.json#/auth/api_key",
-  "model": "your-model-id",
-  "serve_port": 8010
+  "model": "your-model-id"
 }
 ```
 
@@ -67,8 +80,7 @@ the documented defaults, and `model` is filled in only if the server answers.
 | `api_key_from` | `<path>#<json-pointer>` to the key that already exists, or a plain file holding it |
 | `api_key` | literal key — not recommended, it gets copied around |
 | `model` | default for `chat` |
-| `serve_port` | default for `serve` |
-| `paths` | endpoint names under the base URL: `models`, `chat`, `health` (defaults: `/models`, `/chat/completions`, `/healthz`) |
+| `paths` | endpoint names under the base URL: `models`, `chat` (defaults `/models`, `/chat/completions`) |
 
 The base URL already carries the path prefix, and `paths` renames the endpoints
 under it — nothing about `/v1`, `/models` or `/chat/completions` is compiled in:
@@ -80,14 +92,8 @@ under it — nothing about `/v1`, `/models` or `/chat/completions` is compiled i
 }
 ```
 
-`serve` proxies exactly that prefix and refuses the rest, so a wrong URL fails
-loudly instead of hitting an unrelated endpoint.
-
-Plain JSON: read it with `jq`, `yq` or `python3`. `omlx config` prints which layer
-won, without the key unless you pass `--show-key`.
-
-`omlx serve` binds loopback and authenticates nobody on purpose: it is a local
-helper that holds a key, not a gateway.
+Plain JSON: read it with `jq`, `yq` or `python3`. `omlx-client config` prints which
+layer won, without the key unless you pass `--show-key`.
 
 ## Integrations
 
@@ -95,14 +101,12 @@ helper that holds a key, not a gateway.
 | --- | --- | --- |
 | [`integrations/pi/`](integrations/pi/) | Pi / Gentle | regenerates only `providers.omlx` in `models.json` from live discovery |
 
-Anything else that speaks OpenAI needs no code: point it at `omlx serve`.
-
 ## Verification
 
 | Layer | Command | Needs |
 | --- | --- | --- |
-| unit | `cargo test --release` | nothing (31 tests) |
-| integration | `./tests/run.sh` | nothing: fake upstream (30 checks) |
+| unit | `cargo test --release` | nothing (30 tests) |
+| integration | `./tests/run.sh` | nothing: fake upstream (31 checks) |
 | end-to-end | `./tests/e2e-real.sh` | a live server (`--check-config` needs none) |
 | pre-push | `bash tests/publish-check.sh` | nothing |
 
@@ -110,7 +114,7 @@ Anything else that speaks OpenAI needs no code: point it at `omlx serve`.
 
 - Rust ≥ 1.74 · bash 3.2 compatible · `python3` for the shell tools
 - loopback only, no TLS, by design: OMLX runs on this machine
-- `chat` prints `delta.content` only; `serve` forwards every field, reasoning included
+- `chat` prints the answer; `--stats` writes usage to stderr so stdout stays pipeable
 - `tests/run.sh` isolates `HOME`, so it never reads your real config
 
 ## License
