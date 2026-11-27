@@ -34,10 +34,11 @@ server's own CLI on `PATH`.
 
 | Command | What it does |
 | --- | --- |
-| `omlx-client chat "<prompt>"` | one prompt, streamed · `--stats` prints tokens, tok/s and ttft |
+| `omlx-client chat "<prompt>"` | one prompt, streamed · reads stdin when there are no words · `--envelope` for agents · `--stats` |
 | `omlx-client models [--status] [--json]` | what the server is serving · `--status` adds loaded state and real size |
 | `omlx-client config [--json] [--show-key]` | which layer supplied each setting · key redacted |
 | `omlx-client stats` | requests, tokens, cache hit rate and average throughput from the server |
+| `omlx-client setup` | pick the default model and write it to the config · `--model`, `--yes`, `--dry-run` |
 | `omlx-client doctor` | check config, key, server, endpoints and Pi wiring · `--json` for agents |
 
 Reasoning and sampling, passed through to OMLX's own parameters:
@@ -48,6 +49,14 @@ omlx-client chat --reasoning-effort high --thinking-budget 512 "think this throu
 omlx-client chat --max-tokens 200 --temperature 0.2 --top-p 0.9 --seed 7 \
   --stop END "deterministic-ish"
 omlx-client chat --stats --json "raw response, plus the numbers on stderr"
+```
+
+For scripts and agents:
+
+```bash
+printf '%s' "$STACK_TRACE" | omlx-client chat --system-file prompt.md   # prompt from stdin
+omlx-client chat --envelope "summarise this" | jq -r .text              # one JSON object: model, text, usage
+omlx-client setup --model my-model --yes                               # write the default once
 ```
 
 ```bash
@@ -128,7 +137,7 @@ layer won, without the key unless you pass `--show-key`.
 | Layer | Command | Needs |
 | --- | --- | --- |
 | unit | `cargo test --release` | nothing (35 tests) |
-| integration | `./tests/run.sh` | nothing: fake upstream (41 checks) |
+| integration | `./tests/run.sh` | nothing: fake upstream (46 checks) |
 | end-to-end | `./tests/e2e-real.sh` | a live server (`--check-config` needs none) |
 | pre-push | `bash tests/publish-check.sh` | nothing |
 

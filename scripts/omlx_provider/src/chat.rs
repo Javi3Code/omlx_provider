@@ -1,7 +1,7 @@
 //! `omlx-client chat`: one prompt from the terminal, with real control over
 //! reasoning and sampling, and the server's own usage numbers.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Read, Write};
 
 use serde_json::{json, Map, Value};
 
@@ -16,6 +16,7 @@ usage: omlx-client chat [flags] <prompt...>
 model:
     -m, --model <ID>            model to use (default: config, else first served)
     -s, --system <TEXT>         system prompt
+        --system-file <PATH>    read the system prompt from a file
 
 reasoning (OMLX: reasoning_effort, thinking_budget, enable_thinking):
         --reasoning-effort <S>  effort level, passed through to the server
@@ -30,9 +31,15 @@ sampling:
         --seed <N>              deterministic sampling seed
         --stop <TEXT>           stop sequence, repeatable
 
+prompt:
+    <prompt...>                 words are joined; no prompt reads stdin
+    -                           read the prompt from stdin explicitly
+
 output:
         --no-stream             wait for the whole answer
         --json                  print the raw upstream JSON (implies --no-stream)
+        --envelope              print one JSON object with model, text and usage
+                                for agents (implies --no-stream)
         --stats                 print token usage and speed to stderr
     -h, --help
 ";
@@ -40,6 +47,8 @@ output:
 struct Options {
     model: Option<String>,
     system: Option<String>,
+    system_file: Option<String>,
+    envelope: bool,
     stream: bool,
     raw: bool,
     stats: bool,
@@ -50,10 +59,10 @@ struct Options {
 pub fn run(args: &[String]) -> Result<(), String> {
     let options = parse(args)?;
 
-    if options.prompt.is_empty() {
-        return Err(format!("missing prompt\n{USAGE}"));
-    }
-    let prompt = options.prompt.join(" ");
+    let prompt = match resolve_prompt(&options.prompt)? {
+        Some(prompt) => prompt,
+        None => return Err(format!("missing prompt\n{USAGE}")),
+    };
 
     let config = config::resolve()?;
     let model = match options.model.or_else(|| config.model.clone()) {
@@ -61,8 +70,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
         None => catalog::first_id(&config)?,
     };
 
+    let system = match (&options.system, &options.system_file) {
+        (Some(text), _) => Some(text.clone()),
+        (None, Some(path)) => Some(
+            std::fs::read_to_string(path)
+                .map_err(|err| format!("cannot read --system-file {path}: {err}"))?,
+        ),
+        (None, None) => None,
+    };
+
     let mut messages: Vec<Value> = Vec::new();
-    if let Some(system) = &options.system {
+    if let Some(system) = &system {
         messages.push(json!({"role": "system", "content": system}));
     }
     messages.push(json!({"role": "user", "content": prompt}));
@@ -105,7 +123,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let body = connection.read_to_vec()?;
         let value: Value = serde_json::from_slice(&body)
             .map_err(|err| format!("invalid JSON from upstream: {err}"))?;
-        if options.raw {
+        if options.envelope {
+            let text = value
+                .pointer("/choices/0/message/content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let model = value.get("model").cloned().unwrap_or(Value::Null);
+            let usage = value.get("usage").cloned().unwrap_or(Value::Null);
+            println!("{}", json!({"model": model, "text": text, "usage": usage}));
+        } else if options.raw {
             println!("{}", String::from_utf8_lossy(&body).trim());
         } else {
             match value.pointer("/choices/0/message/content").and_then(Value::as_str) {
@@ -124,6 +151,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut options = Options {
         model: None,
         system: None,
+        system_file: None,
+        envelope: false,
         stream: true,
         raw: false,
         stats: false,
@@ -138,6 +167,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
         match arg {
             "-m" | "--model" => options.model = Some(take(args, &mut index, arg)?),
             "-s" | "--system" => options.system = Some(take(args, &mut index, arg)?),
+            "--system-file" => options.system_file = Some(take(args, &mut index, arg)?),
+            "--envelope" => {
+                options.envelope = true;
+                options.stream = false;
+            }
             "--no-stream" => options.stream = false,
             "--json" => {
                 options.raw = true;
@@ -183,6 +217,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 print!("{USAGE}");
                 std::process::exit(0);
             }
+            // A bare dash is the prompt, not a flag: it means "read stdin".
+            "-" => options.prompt.push("-".to_string()),
             other if other.starts_with('-') => {
                 return Err(format!("unknown flag {other}\n{USAGE}"));
             }
@@ -195,6 +231,27 @@ fn parse(args: &[String]) -> Result<Options, String> {
         options.params.insert("stop".to_string(), Value::Array(stops));
     }
     Ok(options)
+}
+
+/// Words from the command line, or stdin when there are none (or when the first
+/// word is `-`). An agent piping a long context should not fight argv limits.
+fn resolve_prompt(words: &[String]) -> Result<Option<String>, String> {
+    let wants_stdin = words.is_empty() || words.first().map(|word| word == "-").unwrap_or(false);
+    if !wants_stdin {
+        return Ok(Some(words.join(" ")));
+    }
+    if words.is_empty() && io::stdin().is_terminal() {
+        return Ok(None);
+    }
+    let mut buffer = String::new();
+    io::stdin()
+        .read_to_string(&mut buffer)
+        .map_err(|err| format!("cannot read the prompt from stdin: {err}"))?;
+    let prompt = buffer.trim_end_matches('\n').to_string();
+    if prompt.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(prompt))
 }
 
 fn take(args: &[String], index: &mut usize, flag: &str) -> Result<String, String> {

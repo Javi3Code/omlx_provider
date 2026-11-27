@@ -464,6 +464,102 @@ assert by_id["fake-vision"]["loaded"] is False, by_id["fake-vision"]' 2>"$TMP/er
 
 
 
+test_chat_reads_prompt_from_stdin() {
+    local out code
+    out=$(printf 'ping' | cli chat --no-stream 2>"$TMP/err")
+    code=$?
+    if [ "$code" -eq 0 ] && [ "$out" = "Hola, mundo|ping" ]; then
+        pass "chat: reads the prompt from stdin when there are no words"
+    else
+        fail "chat: reads the prompt from stdin when there are no words" "exit $code: $out $(cat "$TMP/err")"
+    fi
+}
+
+test_chat_dash_reads_stdin() {
+    local out
+    out=$(printf 'ping' | cli chat --no-stream - 2>/dev/null)
+    if [ "$out" = "Hola, mundo|ping" ]; then
+        pass "chat: '-' means stdin explicitly"
+    else
+        fail "chat: '-' means stdin explicitly" "$out"
+    fi
+}
+
+test_chat_envelope_is_one_object() {
+    local out
+    out=$(cli chat --envelope "ping" 2>"$TMP/err")
+    if printf '%s' "$out" | python3 -c 'import json,sys
+data = json.load(sys.stdin)
+assert data["text"] == "Hola, mundo|ping", data["text"]
+assert data["model"] == "fake-small", data["model"]
+assert data["usage"]["completion_tokens"] == 8, data["usage"]' 2>"$TMP/err"; then
+        pass "chat --envelope: one JSON object with text, model and usage"
+    else
+        fail "chat --envelope: one JSON object with text, model and usage" "$(cat "$TMP/err") :: $out"
+    fi
+}
+
+test_chat_system_file() {
+    local body="$TMP/body.json" prompt_file="$TMP/system.txt"
+    printf 'eres breve' >"$prompt_file"
+    env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
+        "$BIN" chat --no-stream --system-file "$prompt_file" "ping" >/dev/null 2>"$TMP/err"
+    if python3 -c 'import json,sys
+sent = json.load(open(sys.argv[1], encoding="utf-8"))
+messages = sent["messages"]
+assert messages[0]["role"] == "system", messages[0]
+assert messages[0]["content"] == "eres breve", messages[0]' "$body" 2>"$TMP/err"; then
+        pass "chat --system-file: the file becomes the system prompt"
+    else
+        fail "chat --system-file: the file becomes the system prompt" "$(cat "$TMP/err")"
+    fi
+}
+
+test_setup_writes_the_chosen_model() {
+    local fixture="$TMP/env-setup.json" code
+    write_config_fixture "$fixture" "base_url=$BASE_URL" api_key=testkey
+    env OMLX_CONFIG="$fixture" OMLX_SETTINGS_PATH="$TMP/none.json" \
+        "$BIN" setup --model fake-vision --yes >"$TMP/setup.txt" 2>&1
+    code=$?
+    if [ "$code" -ne 0 ]; then
+        fail "setup: writes the chosen default model" "$(cat "$TMP/setup.txt")"
+    elif python3 -c 'import json,sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert data["model"] == "fake-vision", data.get("model")
+assert data["base_url"] == sys.argv[2], data["base_url"]
+assert data["api_key"] == "testkey", "other keys must survive"' "$fixture" "$BASE_URL" 2>"$TMP/err"; then
+        pass "setup: writes the chosen default model"
+    else
+        fail "setup: writes the chosen default model" "$(cat "$TMP/err")"
+    fi
+}
+
+test_setup_dry_run_writes_nothing() {
+    local fixture="$TMP/env-setup-dry.json" before after
+    write_config_fixture "$fixture" "base_url=$BASE_URL" api_key=testkey
+    before=$(shasum "$fixture" | cut -d' ' -f1)
+    env OMLX_CONFIG="$fixture" OMLX_SETTINGS_PATH="$TMP/none.json" \
+        "$BIN" setup --model fake-small --dry-run >/dev/null 2>&1
+    after=$(shasum "$fixture" | cut -d' ' -f1)
+    if [ "$before" = "$after" ]; then
+        pass "setup --dry-run: writes nothing"
+    else
+        fail "setup --dry-run: writes nothing" "the config changed"
+    fi
+}
+
+test_setup_rejects_unknown_model() {
+    local fixture="$TMP/env-setup-bad.json" err
+    write_config_fixture "$fixture" "base_url=$BASE_URL" api_key=testkey
+    err=$(env OMLX_CONFIG="$fixture" OMLX_SETTINGS_PATH="$TMP/none.json" \
+        "$BIN" setup --model nope --yes 2>&1 >/dev/null)
+    if printf '%s' "$err" | grep -q 'not served' && printf '%s' "$err" | grep -q 'fake-small'; then
+        pass "setup: an unknown model fails and lists what is served"
+    else
+        fail "setup: an unknown model fails and lists what is served" "$err"
+    fi
+}
+
 # ------------------------------------------------------------------ chat ---
 
 test_chat_streams_text() {
@@ -749,6 +845,13 @@ test_init_config_creates_private_file
 test_init_config_is_idempotent
 test_init_config_dry_run_writes_nothing
 test_publish_check_detects_deny_terms
+test_setup_writes_the_chosen_model
+test_setup_dry_run_writes_nothing
+test_setup_rejects_unknown_model
+test_chat_reads_prompt_from_stdin
+test_chat_dash_reads_stdin
+test_chat_envelope_is_one_object
+test_chat_system_file
 test_models_table
 test_models_json
 test_models_unauthorized

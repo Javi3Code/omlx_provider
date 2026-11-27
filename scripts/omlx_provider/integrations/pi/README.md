@@ -53,6 +53,27 @@ Request-time control lives in the CLI, not in Pi's config: `omlx-client chat
 --no-thinking`, `--reasoning-effort`, `--thinking-budget`. Those change what our
 client sends; they do not change what Pi sends.
 
+## Thinking levels do not reach OMLX
+
+Pi maps its thinking level to `reasoning_effort` for `openai-completions`
+providers. On OMLX that parameter is accepted but not validated — a request with
+`"reasoning_effort": "banana"` returns 200 — and the model's own template reads
+`enable_thinking` and `thinking_budget`, not an effort level. So Pi's level has
+no measurable effect on depth here, and this adapter does not pretend otherwise.
+
+What does control depth, from a terminal:
+
+```bash
+omlx-client chat --no-thinking "..."            # enable_thinking = false
+omlx-client chat --thinking-budget 512 "..."    # explicit token budget
+```
+
+Pi does support `samplingParams` and `samplingParamsByThinkingLevel` per model
+for this API, which would let a thinking level change temperature or top_p. The
+server exposes no authoritative sampling profile to copy, so the sync does not
+emit them: set them by hand if you want that behaviour, instead of inheriting
+numbers this adapter invented.
+
 ## Configuration
 
 | Variable | Meaning |

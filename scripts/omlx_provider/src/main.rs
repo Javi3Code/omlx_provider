@@ -9,6 +9,7 @@ mod config_cmd;
 mod doctor;
 mod http;
 mod models;
+mod setup;
 mod stats;
 mod sse;
 
@@ -25,6 +26,7 @@ usage:
     omlx-client stats [--json] [--usage]
     omlx-client config [--json] [--show-key]
     omlx-client doctor [--json]
+    omlx-client setup [--model ID] [--yes] [--dry-run]
     omlx-client --version | --help
 
 configuration (first match wins):
@@ -56,6 +58,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
     match command {
         "models" => models::run(rest),
         "stats" => stats::run(rest),
+        "setup" => setup::run(rest),
         "chat" => chat::run(rest),
         "config" => config_cmd::run(rest),
         "doctor" => doctor::run(rest),

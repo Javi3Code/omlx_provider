@@ -318,6 +318,37 @@ pub fn resolve() -> Result<Config, String> {
     })
 }
 
+/// Set `model` in an existing config file, atomically and keeping its mode.
+/// Used by `setup`; never creates a file with invented values.
+pub fn set_model_in_file(path: &Path, model: &str) -> Result<(), String> {
+    let mut value: Value = if path.is_file() {
+        read_json(path, "config file")?
+    } else {
+        return Err(format!("no config file at {}", path.display()));
+    };
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
+    object.insert("model".to_string(), Value::String(model.to_string()));
+    let rendered = serde_json::to_string_pretty(&value)
+        .map_err(|err| format!("cannot serialize the config: {err}"))?;
+
+    let mode = fs::metadata(path).ok().map(|meta| {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o777
+    });
+    let temporary = path.with_extension("json.tmp");
+    fs::write(&temporary, format!("{rendered}\n"))
+        .map_err(|err| format!("cannot write {}: {err}", temporary.display()))?;
+    if let Some(mode) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&temporary, fs::Permissions::from_mode(mode));
+    }
+    fs::rename(&temporary, path)
+        .map_err(|err| format!("cannot replace {}: {err}", path.display()))?;
+    Ok(())
+}
+
 pub fn parse_base_url(raw: &str) -> Result<Endpoint, String> {
     let trimmed = raw.trim();
     let trimmed = trimmed.trim_end_matches('/');
