@@ -4,8 +4,6 @@
 
 <h1 align="center">omlx_provider</h1>
 
-<p align="center">🌹 <em>a wink to <a href="https://github.com/Gentleman-Programming/gentle-shell">Gentle Shell</a> and to <strong>nan</strong> — the rose is Gentle's</em></p>
-
 <p align="center">
 What the OMLX CLI does not do: prompt from the terminal with real reasoning control,<br>
 see the numbers, and keep an agent's provider list in sync.<br>
@@ -243,11 +241,30 @@ it never reads your real config.
 
 ## Acknowledgements
 
-The rose belongs to [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell);
-this project grew inside that harness and borrowed its discipline. **nan** came
-alongside it — same company, same coffee.
+This project grew inside [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell).
+NaN is a community of builders who share GPUs to run open models at a flat rate
+instead of paying per token.
+
+<p align="center">
+  <a href="https://github.com/Gentleman-Programming/gentle-shell"><img src="https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell/main/assets/gentle-logo-only.png" width="72" alt="Gentle Shell"></a>
+  &nbsp;&nbsp;
+  <a href="https://nan.builders/?ref=built-with-nan"><img src="https://nan.builders/badge/built-with-nan-compact.svg" alt="Built with NaN"></a>
+</p>
+
+🌹 a wink to both.
 
 In honor of **nan** and **helmcito**.
+
+## Badge
+
+Running something on `omlx-client`? This badge is served from this repository, so
+it stays current without a third-party service:
+
+[![Built with omlx-client](https://raw.githubusercontent.com/Javi3Code/omlx_provider/main/assets/badge.svg)](https://github.com/Javi3Code/omlx_provider)
+
+```markdown
+[![Built with omlx-client](https://raw.githubusercontent.com/Javi3Code/omlx_provider/main/assets/badge.svg)](https://github.com/Javi3Code/omlx_provider)
+```
 
 ## License
 
