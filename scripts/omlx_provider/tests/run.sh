@@ -462,27 +462,7 @@ assert by_id["fake-vision"]["loaded"] is False, by_id["fake-vision"]' 2>"$TMP/er
     fi
 }
 
-test_quant_lists_inventory() {
-    local out
-    out=$(cli quant 2>&1)
-    if printf '%s' "$out" | grep -q 'fake-small' && printf '%s' "$out" | grep -q '20.6 GB' \
-        && printf '%s' "$out" | grep -q 'yes'; then
-        pass "quant: lists size, type and quantization"
-    else
-        fail "quant: lists size, type and quantization" "$out"
-    fi
-}
 
-test_quant_optimal_shows_device_and_benchmarks() {
-    local out
-    out=$(cli quant --optimal fake-small 2>&1)
-    if printf '%s' "$out" | grep -q 'M5 Max' && printf '%s' "$out" | grep -q '4bit' \
-        && printf '%s' "$out" | grep -q '168.7'; then
-        pass "quant --optimal: device, quantization and throughput"
-    else
-        fail "quant --optimal: device, quantization and throughput" "$out"
-    fi
-}
 
 # ------------------------------------------------------------------ chat ---
 
@@ -777,8 +757,6 @@ test_stats_json_includes_usage
 test_stats_unknown_flag
 test_models_status_adds_loaded_and_size
 test_models_status_json_merges
-test_quant_lists_inventory
-test_quant_optimal_shows_device_and_benchmarks
 test_doctor_reports_healthy
 test_doctor_fails_when_server_is_down
 test_doctor_json_is_machine_readable

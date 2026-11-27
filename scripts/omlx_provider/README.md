@@ -38,7 +38,6 @@ server's own CLI on `PATH`.
 | `omlx-client models [--status] [--json]` | what the server is serving · `--status` adds loaded state and real size |
 | `omlx-client config [--json] [--show-key]` | which layer supplied each setting · key redacted |
 | `omlx-client stats` | requests, tokens, cache hit rate and average throughput from the server |
-| `omlx-client quant [--optimal MODEL]` | weight size, type and quantization; `--optimal` gives what the server would pick for your chip, from community benchmarks |
 | `omlx-client doctor` | check config, key, server, endpoints and Pi wiring · `--json` for agents |
 
 Reasoning and sampling, passed through to OMLX's own parameters:
@@ -51,12 +50,8 @@ omlx-client chat --max-tokens 200 --temperature 0.2 --top-p 0.9 --seed 7 \
 omlx-client chat --stats --json "raw response, plus the numbers on stderr"
 ```
 
-Weights and tuning, straight from the server's own inventory:
-
 ```bash
-omlx-client quant                          # size, type, quantized?, OQH support
-omlx-client quant --optimal my-model       # chip, quantization, pp/tg tok/s, benchmark link
-omlx-client models --status                # which models are loaded, and how much they cost
+omlx-client models --status                # which models are loaded, and what they cost in memory
 ```
 
 Optional shell commands: `source bash/omlx.bash` → `omlx-models`, `omlx-chat`,
