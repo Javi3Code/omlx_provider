@@ -18,104 +18,163 @@ bash bash/install.sh      # PATH + shell commands + machine config
 omlx-client doctor        # is everything wired?
 ```
 
----
+## What it is
 
-## Why
+`omlx-client` talks to the OMLX server's OpenAI-compatible API. It augments
+`omlx start|serve|launch` — it does not replace it and it is not a proxy. The
+binary is named `omlx-client` so it never shadows `omlx` on `PATH`.
 
-OMLX 0.8 already ships a CLI (`omlx start|serve|launch|…`) and an OpenAI-compatible
-server. This does **not** replace either. It fills the gaps: there is no `chat`, no
-per-request reasoning control from a shell, no usage summary, and nothing that
-keeps Pi's provider list aligned with what the server is actually serving.
+It adds what the server CLI leaves out: `chat`, per-request reasoning and sampling
+control, a usage summary, and a sync for Pi's provider list.
 
-The binary is called `omlx-client` on purpose: naming it `omlx` would shadow the
-server's own CLI on `PATH`.
+## Install
+
+| Step | Command |
+| --- | --- |
+| build only | `cargo build --release` → `target/release/omlx-client` |
+| install | `bash bash/install.sh` |
+| machine config | `bash bash/init-config.sh` (also run by `install.sh` when no config exists) |
+
+`install.sh` builds with `cargo build --release` when the release binary is not
+there yet, copies the binary, appends a sourced block to your shell rc, creates
+the config if missing, and installs the `omlx-docs` subagent when a Gentle
+install is present. It is idempotent.
+
+| Flag | Effect |
+| --- | --- |
+| `--dry-run` | print each step, change nothing |
+| `--no-build` | skip `cargo build --release` |
+| `--uninstall` | remove the binary, the rc block, the subagent and its routing key |
+| `--prefix DIR` | install prefix (default `~/.local/bin`) |
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `omlx-client chat "<prompt>"` | one prompt, streamed · reads stdin when there are no words · `--envelope` for agents · `--stats` (tokens, prompt-cache hits, tok/s, ttft) |
-| `omlx-client models [--status] [--json]` | what the server is serving · `--status` adds loaded state and real size |
-| `omlx-client config [--json] [--show-key]` | which layer supplied each setting · key redacted |
-| `omlx-client stats` | requests, tokens, cache hit rate and average throughput · `--range today\|yesterday\|7d\|30d\|90d\|month` and `--model` for the usage window |
-| `omlx-client setup` | pick the default model and write it to the config · `--model`, `--yes`, `--dry-run` |
-| `omlx-client doctor` | check config, key, server, endpoints and Pi wiring · `--json` for agents |
+| `omlx-client chat [flags] <prompt...>` | one prompt, streamed by default |
+| `omlx-client models [--status] [--json]` | what the server is serving |
+| `omlx-client stats [--json] [--usage]` | the server's own counters |
+| `omlx-client config [--json] [--show-key]` | which layer supplied each setting |
+| `omlx-client setup [--model ID] [--yes] [--dry-run]` | set the default model in the config |
+| `omlx-client doctor [--json]` | check config, key, server, model, endpoints, Pi wiring |
+| `omlx-client --version` / `--help` | version / usage |
 
-Reasoning and sampling, passed through to OMLX's own parameters:
+Every subcommand takes `-h`/`--help`. Exit code is `0` on success and `1` on any
+error.
+
+### chat
+
+Prompt: words are joined with spaces; with no words it reads stdin; a bare `-`
+reads stdin explicitly.
+
+| Flag | Meaning |
+| --- | --- |
+| `-m`, `--model <ID>` | model to use (default: config, else the first the server serves) |
+| `-s`, `--system <TEXT>` | system prompt |
+| `--system-file <PATH>` | read the system prompt from a file |
+| `--reasoning-effort <S>` | sent as `reasoning_effort` |
+| `--thinking-budget <N>` | sent as `thinking_budget` |
+| `--no-thinking` | `enable_thinking: false` for this request |
+| `--max-tokens <N>`, `--temperature <F>`, `--top-p <F>`, `--top-k <N>`, `--seed <N>` | sampling, passed through to the server |
+| `--stop <TEXT>` | stop sequence, repeatable |
+| `--no-stream` | wait for the whole answer |
+| `--json` | raw upstream JSON (implies `--no-stream`) |
+| `--envelope` | one JSON object `{model, text, usage}` (implies `--no-stream`) |
+| `--stats` | token usage and speed on stderr |
 
 ```bash
-omlx-client chat --no-thinking "quick answer, no deliberation"
+omlx-client chat "quick answer, no deliberation" --no-thinking
 omlx-client chat --reasoning-effort high --thinking-budget 512 "think this through"
-omlx-client chat --max-tokens 200 --temperature 0.2 --top-p 0.9 --seed 7 \
-  --stop END "deterministic-ish"
-omlx-client chat --stats --json "raw response, plus the numbers on stderr"
+omlx-client chat --max-tokens 200 --temperature 0.2 --top-p 0.9 --seed 7 --stop END "deterministic-ish"
+omlx-client chat --stats "count to three"
 # omlx-client: 14 prompt + 8 output (0 reasoning) · 7 cached (50%) · 169.2 tok/s · ttft 0.07s
 ```
 
-For scripts and agents:
+`--stats` also asks the server for usage on streamed answers; when the server
+reports none, it says so on stderr.
+
+### models
+
+| Flag | Meaning |
+| --- | --- |
+| `--status` | add `LOADED` state and real size, from `/models/status` under the API prefix |
+| `--json` | JSON array; with `--status` the two payloads are merged per model |
+
+The table shows `ID`, `TYPE` (`model_type`), `CONTEXT` (`max_model_len`).
+
+### stats
+
+Reads `/admin/api/stats`, and `/admin/api/usage` with `--usage`.
+
+| Flag | Meaning |
+| --- | --- |
+| `--usage` | include the time-windowed usage summary |
+| `--range <RANGE>` | `today`, `yesterday`, `7d`, `30d`, `90d`, `month` — implies `--usage` |
+| `--model <ID>` | restrict the usage summary to one model — implies `--usage` |
+| `--json` | `{"stats": …, "usage": …}` |
+
+Anything outside that range list is rejected before the request. The admin
+endpoints live at the server root, need OMLX 0.8+ and a key with admin rights.
+
+### config
+
+Prints the resolved config file, base URL and where it came from, whether a key is
+present and from where, the default model and the endpoint names. The key itself
+is only printed with `--show-key`.
+
+### setup
+
+Writes the `model` key of an existing config file and nothing else: base URL and
+key keep coming from wherever they already came from. Requires a reachable server.
+
+| Flag | Meaning |
+| --- | --- |
+| `--model <ID>` | set this model; must be one the server serves |
+| `--yes` | take the first served model, no prompt |
+| `--dry-run` | print what would be written, change nothing |
+
+Without a terminal it fails instead of hanging, so pass `--model` or `--yes`.
+
+### doctor
+
+Checks, in order: config resolves, a key is available, the server answers, the
+default model is served, each endpoint name answers, Pi's `models.json` matches
+what is served. Each line is `ok`, `warn` or `FAIL` plus a `next:`
+action; `--json` returns `{"ok": bool, "checks": [{name, status, detail, next}]}`.
+Warnings do not fail the run. It never mutates anything.
+
+## For scripts and agents
 
 ```bash
 printf '%s' "$STACK_TRACE" | omlx-client chat --system-file prompt.md   # prompt from stdin
-omlx-client chat --envelope "summarise this" | jq -r .text              # one JSON object: model, text, usage
-omlx-client setup --model my-model --yes                               # write the default once
+omlx-client chat --envelope "summarise this" | jq -r .text              # one JSON object out
+omlx-client doctor --json | jq -e .ok                                  # gate a session on it
+omlx-client setup --model my-model --yes                              # write the default once
 ```
-
-```bash
-omlx-client models --status                # which models are loaded, and what they cost in memory
-```
-
-Optional shell commands: `source bash/omlx.bash` → `omlx-models`, `omlx-chat`,
-`omlx-health`, and `omlx-sync` when the Pi integration is installed.
-
-## Handing this to an agent
-
-An agent that needs this tool should run three commands and stop guessing:
-
-```bash
-omlx-client doctor            # 0 = wired; 1 = something FAILed, with the fix on the same line
-omlx-client chat --stats "ok" # proves a real generation works, and prints the numbers
-omlx-sync --dry-run           # only if the agent keeps a provider list (Pi/Gentle)
-```
-
-`doctor` is the contract: each line is `ok`, `warn` or `FAIL` plus a `next:` action,
-and `--json` returns the same as `{"ok": bool, "checks": [...]}`. It never mutates
-anything, so it is safe to run before every session.
 
 ## Configuration
 
 Three layers, first match wins:
 
-1. `OMLX_BASE_URL`, `OMLX_API_KEY`
-2. `OMLX_CONFIG`, else `~/ai_suite/configs/omlx/env.json`
-3. `~/.omlx/settings.json`
+| Layer | Source |
+| --- | --- |
+| 1 | `OMLX_BASE_URL`, `OMLX_API_KEY` |
+| 2 | `OMLX_CONFIG`, else `~/ai_suite/configs/omlx/env.json` |
+| 3 | `OMLX_SETTINGS_PATH`, else `~/.omlx/settings.json` |
 
-The machine-local file lives outside every repository and is created by:
-
-```bash
-bash bash/init-config.sh      # writes ~/ai_suite/configs/omlx/env.json, mode 0600
-```
-
-Example of what that command writes on a default install: the values below are
-the documented defaults, and `model` is filled in only if the server answers:
-
-```json
-{
-  "base_url": "http://127.0.0.1:8000/v1",
-  "api_key_from": "~/.omlx/settings.json#/auth/api_key",
-  "model": "your-model-id"
-}
-```
+The machine-local file lives outside every repository. `init-config.sh` writes it
+with mode `0600` (`--dry-run`, `--force`; `OMLX_CONFIG_DIR` changes the
+directory) and fills `model` only if the server answers.
 
 | Key | Meaning |
 | --- | --- |
-| `base_url` | what to talk to |
-| `api_key_from` | `<path>#<json-pointer>` to the key that already exists, or a plain file holding it |
+| `base_url` | what to talk to, path prefix included |
+| `api_key_from` | `<path>#<json-pointer>`, or a plain file holding the key |
 | `api_key` | literal key — not recommended, it gets copied around |
 | `model` | default for `chat` |
-| `paths` | endpoint names under the base URL: `models`, `chat` (defaults `/models`, `/chat/completions`) |
+| `paths` | endpoint names under the base URL: `models` (default `/models`), `chat` (default `/chat/completions`) |
 
-The base URL already carries the path prefix, and `paths` renames the endpoints
-under it — nothing about `/v1`, `/models` or `/chat/completions` is compiled in:
+Nothing about `/v1`, `/models` or `/chat/completions` is compiled in:
 
 ```json
 {
@@ -124,30 +183,63 @@ under it — nothing about `/v1`, `/models` or `/chat/completions` is compiled i
 }
 ```
 
-Plain JSON: read it with `jq`, `yq` or `python3`. `omlx-client config` prints which
-layer won, without the key unless you pass `--show-key`.
+Plain JSON: read it with `jq`, `yq` or `python3`.
+
+| Variable | Read by | Meaning |
+| --- | --- | --- |
+| `OMLX_BASE_URL`, `OMLX_API_KEY` | binary | overrides, win over every file |
+| `OMLX_CONFIG` | binary | config file to use |
+| `OMLX_SETTINGS_PATH` | binary, `init-config.sh`, `sync-models.sh` | OMLX settings file |
+| `OMLX_BIN` | `omlx.bash`, `init-config.sh`, `tests/e2e-real.sh` | binary to use |
+| `OMLX_CONFIG_DIR` | `init-config.sh` | directory to write the config into |
+| `OMLX_INSTALL_PREFIX`, `OMLX_RC_FILE`, `OMLX_GENTLE_DIR` | `install.sh` | prefix, shell rc, Gentle install |
+| `OMLX_PI_MODELS_PATH` | `integrations/pi/sync-models.sh` | file to update |
+
+## Shell extension
+
+`source bash/omlx.bash` adds thin wrappers, one per job:
+
+| Function | Delegates to |
+| --- | --- |
+| `omlx <args…>` | the binary, resolved as `OMLX_BIN`, then this checkout's `target/{release,debug}`, then `PATH` |
+| `omlx-models [args…]` | `omlx-client models` |
+| `omlx-chat [args…]` | `omlx-client chat` |
+| `omlx-health` | `omlx-client models --json`, prints reachable or not |
+| `omlx-sync [--dry-run]` | `integrations/pi/sync-models.sh`; exits 127 when the adapter is absent |
 
 ## Integrations
 
-| | Client | What it does |
+| Directory | Client | What it does |
 | --- | --- | --- |
-| [`integrations/pi/`](integrations/pi/) | Pi / Gentle | regenerates only `providers.omlx` in `models.json`, and installs an `omlx-docs` subagent that writes documentation on the local model |
+| [`integrations/pi/`](integrations/pi/) | Pi / Gentle | regenerates only `providers.omlx` in `~/.gentle-shell/agent/models.json`, and installs an `omlx-docs` subagent that writes documentation on the local model |
+
+The binary itself knows nothing about Pi; any OpenAI-compatible client can talk to
+the server directly. See [`integrations/pi/README.md`](integrations/pi/README.md)
+for the guarantees of the sync and the limits of thinking levels on OMLX.
 
 ## Verification
 
 | Layer | Command | Needs |
 | --- | --- | --- |
-| unit | `cargo test --release` | nothing (35 tests) |
-| integration | `./tests/run.sh` | nothing: fake upstream (49 checks) |
-| end-to-end | `./tests/e2e-real.sh` | a live server (`--check-config` needs none) |
-| pre-push | `bash tests/publish-check.sh` | nothing |
+| unit | `cargo test --release` | nothing (33 tests) |
+| integration | `bash tests/run.sh` | nothing: `tests/fake_omlx.py` as upstream (49 checks) |
+| bash + Pi sync | run by `tests/run.sh` through `bash tests/run-bash.sh` | nothing |
+| end-to-end | `bash tests/e2e-real.sh` | a live server; `--check-config` skips the server, `--no-build`, `--no-sync`, `--prompt TEXT` |
+| pre-push | `bash tests/publish-check.sh [--quiet]` | nothing; deny terms from `~/ai_suite/configs/publish/deny-terms.txt` or `OMLX_DENY_TERMS` |
 
-## Notes
+`tests/run.sh` isolates `HOME` in a scratch directory outside the repository, so
+it never reads your real config.
 
+## Limits
+
+- plain `http://` only: OMLX runs on this machine, and `https://` is rejected with
+  an error rather than ignored
+- connect timeout 10 s, read timeout 600 s
+- `stats` needs the admin endpoints and a key with admin rights; other commands
+  work with any key the server accepts
+- `chat` prints the answer to stdout; `--stats` and errors go to stderr, so stdout
+  stays pipeable
 - Rust ≥ 1.74 · bash 3.2 compatible · `python3` for the shell tools
-- loopback only, no TLS, by design: OMLX runs on this machine
-- `chat` prints the answer; `--stats` writes usage to stderr so stdout stays pipeable
-- `tests/run.sh` isolates `HOME`, so it never reads your real config
 
 ## Acknowledgements
 
