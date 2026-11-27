@@ -149,6 +149,13 @@ layer won, without the key unless you pass `--show-key`.
 - `chat` prints the answer; `--stats` writes usage to stderr so stdout stays pipeable
 - `tests/run.sh` isolates `HOME`, so it never reads your real config
 
+## Acknowledgements
+
+The rose belongs to [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell);
+this project grew inside that harness and borrowed its discipline.
+
+In honor of **nan** and **helmcito**.
+
 ## License
 
 MIT — see [LICENSE](LICENSE). The Jey Code name and logo are brand assets and are
