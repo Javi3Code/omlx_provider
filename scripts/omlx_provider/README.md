@@ -34,7 +34,7 @@ server's own CLI on `PATH`.
 
 | Command | What it does |
 | --- | --- |
-| `omlx-client chat "<prompt>"` | one prompt, streamed · reads stdin when there are no words · `--envelope` for agents · `--stats` |
+| `omlx-client chat "<prompt>"` | one prompt, streamed · reads stdin when there are no words · `--envelope` for agents · `--stats` (tokens, prompt-cache hits, tok/s, ttft) |
 | `omlx-client models [--status] [--json]` | what the server is serving · `--status` adds loaded state and real size |
 | `omlx-client config [--json] [--show-key]` | which layer supplied each setting · key redacted |
 | `omlx-client stats` | requests, tokens, cache hit rate and average throughput · `--range today\|yesterday\|7d\|30d\|90d\|month` and `--model` for the usage window |
@@ -49,6 +49,7 @@ omlx-client chat --reasoning-effort high --thinking-budget 512 "think this throu
 omlx-client chat --max-tokens 200 --temperature 0.2 --top-p 0.9 --seed 7 \
   --stop END "deterministic-ish"
 omlx-client chat --stats --json "raw response, plus the numbers on stderr"
+# omlx-client: 14 prompt + 8 output (0 reasoning) · 7 cached (50%) · 169.2 tok/s · ttft 0.07s
 ```
 
 For scripts and agents:

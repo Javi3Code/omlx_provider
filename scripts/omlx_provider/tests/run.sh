@@ -275,13 +275,14 @@ test_chat_stats_reports_usage() {
     code=$?
     err=$(cat "$TMP/stats.err")
     if [ "$code" -ne 0 ]; then
-        fail "chat --stats: reports tokens and speed" "exit $code: $err"
+        fail "chat --stats: reports tokens, cache, speed and ttft" "exit $code: $err"
     elif [ "$out" != "Hola, mundo|ping" ]; then
         fail "chat --stats: reports tokens and speed" "stdout changed: $out"
-    elif ! printf '%s' "$err" | grep -q '14 prompt' || ! printf '%s' "$err" | grep -q '149.3 tok/s'; then
+    elif ! printf '%s' "$err" | grep -q '14 prompt' || ! printf '%s' "$err" | grep -q '149.3 tok/s' \
+        || ! printf '%s' "$err" | grep -q '12 cached (86%)'; then
         fail "chat --stats: reports tokens and speed" "stderr: $err"
     else
-        pass "chat --stats: reports tokens and speed"
+        pass "chat --stats: reports tokens, cache, speed and ttft"
     fi
 }
 

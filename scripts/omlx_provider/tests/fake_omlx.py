@@ -30,6 +30,7 @@ USAGE = {
     "prompt_tokens": 14,
     "completion_tokens": 8,
     "total_tokens": 22,
+    "prompt_tokens_details": {"cached_tokens": 12},
     "completion_tokens_details": {"reasoning_tokens": 0},
     "time_to_first_token": 0.03,
     "total_time": 0.09,

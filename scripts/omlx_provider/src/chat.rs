@@ -347,6 +347,12 @@ fn print_stats(usage: Option<&Value>) {
     let mut line = format!(
         "omlx-client: {prompt:.0} prompt + {completion:.0} output ({reasoning:.0} reasoning)"
     );
+    // Prompt cache: how much of the prompt the server did not have to prefill.
+    if let Some(cached) = number("/prompt_tokens_details/cached_tokens") {
+        if prompt > 0.0 {
+            line.push_str(&format!(" · {cached:.0} cached ({:.0}%)", cached / prompt * 100.0));
+        }
+    }
     if let Some(tps) = number("/generation_tokens_per_second") {
         line.push_str(&format!(" · {tps:.1} tok/s"));
     }
