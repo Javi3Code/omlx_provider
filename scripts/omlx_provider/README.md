@@ -4,7 +4,7 @@
 
 <h1 align="center">omlx_provider</h1>
 
-<p align="center">🌹 <em>a wink to <a href="https://github.com/Gentleman-Programming/gentle-shell">Gentle Shell</a> — the rose is theirs</em></p>
+<p align="center">🌹 <em>a wink to <a href="https://github.com/Gentleman-Programming/gentle-shell">Gentle Shell</a> and to <strong>nan</strong> — the rose is Gentle's</em></p>
 
 <p align="center">
 What the OMLX CLI does not do: prompt from the terminal with real reasoning control,<br>
@@ -244,7 +244,8 @@ it never reads your real config.
 ## Acknowledgements
 
 The rose belongs to [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell);
-this project grew inside that harness and borrowed its discipline.
+this project grew inside that harness and borrowed its discipline. **nan** came
+alongside it — same company, same coffee.
 
 In honor of **nan** and **helmcito**.
 
