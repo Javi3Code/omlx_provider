@@ -37,7 +37,7 @@ server's own CLI on `PATH`.
 | `omlx-client chat "<prompt>"` | one prompt, streamed · reads stdin when there are no words · `--envelope` for agents · `--stats` |
 | `omlx-client models [--status] [--json]` | what the server is serving · `--status` adds loaded state and real size |
 | `omlx-client config [--json] [--show-key]` | which layer supplied each setting · key redacted |
-| `omlx-client stats` | requests, tokens, cache hit rate and average throughput from the server |
+| `omlx-client stats` | requests, tokens, cache hit rate and average throughput · `--range today\|yesterday\|7d\|30d\|90d\|month` and `--model` for the usage window |
 | `omlx-client setup` | pick the default model and write it to the config · `--model`, `--yes`, `--dry-run` |
 | `omlx-client doctor` | check config, key, server, endpoints and Pi wiring · `--json` for agents |
 
@@ -137,7 +137,7 @@ layer won, without the key unless you pass `--show-key`.
 | Layer | Command | Needs |
 | --- | --- | --- |
 | unit | `cargo test --release` | nothing (35 tests) |
-| integration | `./tests/run.sh` | nothing: fake upstream (46 checks) |
+| integration | `./tests/run.sh` | nothing: fake upstream (49 checks) |
 | end-to-end | `./tests/e2e-real.sh` | a live server (`--check-config` needs none) |
 | pre-push | `bash tests/publish-check.sh` | nothing |
 

@@ -19,31 +19,72 @@ usage: omlx-client stats [flags]
 
 flags:
         --json     print the raw upstream JSON
-        --usage    include the time-windowed usage summary
+        --usage           include the time-windowed usage summary
+        --range <RANGE>   usage window: today, yesterday, 7d, 30d, 90d, month
+                          (implies --usage; the server rejects anything else)
+        --model <ID>      restrict the usage summary to one model
     -h, --help
 
 Reads /admin/api/stats (and /admin/api/usage with --usage) from the server.
 ";
 
+/// The server validates this list; asking for anything else returns 422.
+const RANGES: [&str; 6] = ["today", "yesterday", "7d", "30d", "90d", "month"];
+
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut as_json = false;
     let mut with_usage = false;
+    let mut range: Option<String> = None;
+    let mut model: Option<String> = None;
 
-    for arg in args {
-        match arg.as_str() {
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
             "--json" => as_json = true,
             "--usage" => with_usage = true,
+            "--range" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| "--range needs a value".to_string())?;
+                if !RANGES.contains(&value.as_str()) {
+                    return Err(format!(
+                        "--range {value:?} is not a window the server accepts\n  valid: {}",
+                        RANGES.join(", ")
+                    ));
+                }
+                range = Some(value);
+                with_usage = true;
+            }
+            "--model" => {
+                index += 1;
+                model = Some(
+                    args.get(index)
+                        .map(|value| value.trim().to_string())
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| "--model needs a value".to_string())?,
+                );
+                with_usage = true;
+            }
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return Ok(());
             }
             other => return Err(format!("unexpected argument {other:?} for `omlx-client stats`\n{USAGE}")),
         }
+        index += 1;
     }
 
     let config = config::resolve()?;
     let stats = fetch(&config, ADMIN_STATS_PATH)?;
-    let usage = if with_usage { Some(fetch(&config, ADMIN_USAGE_PATH)?) } else { None };
+    let usage_path = usage_query(range.as_deref(), model.as_deref());
+    let usage = if with_usage {
+        Some(fetch(&config, &usage_path)?)
+    } else {
+        None
+    };
 
     if as_json {
         let mut payload = serde_json::Map::new();
@@ -57,6 +98,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     render(&stats, usage.as_ref());
     Ok(())
+}
+
+/// Build the usage path with only the parameters that were asked for.
+fn usage_query(range: Option<&str>, model: Option<&str>) -> String {
+    let mut query: Vec<String> = Vec::new();
+    if let Some(range) = range {
+        query.push(format!("range={range}"));
+    }
+    if let Some(model) = model {
+        query.push(format!("model={model}"));
+    }
+    if query.is_empty() {
+        ADMIN_USAGE_PATH.to_string()
+    } else {
+        format!("{ADMIN_USAGE_PATH}?{}", query.join("&"))
+    }
 }
 
 fn fetch(config: &config::Config, path: &str) -> Result<Value, String> {
@@ -121,11 +178,16 @@ fn render(stats: &Value, usage: Option<&Value>) {
             .get("range")
             .and_then(Value::as_str)
             .unwrap_or("server default");
+        let filtered = usage
+            .get("model")
+            .and_then(Value::as_str)
+            .map(|model| format!(" · model {model}"))
+            .unwrap_or_default();
         let requests = number(usage, "/totals/requests").unwrap_or(0.0);
         let prompt = number(usage, "/totals/prompt_tokens").unwrap_or(0.0);
         let completion = number(usage, "/totals/completion_tokens").unwrap_or(0.0);
         let _ = writeln!(out);
-        let _ = writeln!(out, "usage ({window})");
+        let _ = writeln!(out, "usage ({window}){filtered}");
         let _ = writeln!(out, "  requests  {requests:.0}");
         let _ = writeln!(out, "  prompt    {prompt:.0}");
         let _ = writeln!(out, "  output    {completion:.0}");
@@ -157,6 +219,17 @@ fn human_duration(seconds: f64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn builds_the_usage_query_from_what_was_asked() {
+        assert_eq!(usage_query(None, None), "/admin/api/usage");
+        assert_eq!(usage_query(Some("7d"), None), "/admin/api/usage?range=7d");
+        assert_eq!(
+            usage_query(Some("month"), Some("m-1")),
+            "/admin/api/usage?range=month&model=m-1"
+        );
+        assert_eq!(usage_query(None, Some("m-1")), "/admin/api/usage?model=m-1");
+    }
 
     #[test]
     fn formats_durations_readably() {

@@ -388,6 +388,39 @@ assert data["usage"]["totals"]["requests"] == 92, data["usage"]' 2>"$TMP/err"; t
     fi
 }
 
+test_stats_range_window() {
+    local out
+    out=$(cli stats --range 7d 2>&1)
+    if printf '%s' "$out" | grep -q 'usage (7d)'; then
+        pass "stats --range: asks for a window the server accepts"
+    else
+        fail "stats --range: asks for a window the server accepts" "$out"
+    fi
+}
+
+test_stats_rejects_unknown_range() {
+    local err code
+    err=$(cli stats --range week 2>&1 >/dev/null)
+    code=$?
+    if [ "$code" -eq 0 ]; then
+        fail "stats --range: rejects a window the server does not accept" "exited 0"
+    elif printf '%s' "$err" | grep -q 'valid:' && printf '%s' "$err" | grep -q '30d'; then
+        pass "stats --range: rejects a window the server does not accept"
+    else
+        fail "stats --range: rejects a window the server does not accept" "$err"
+    fi
+}
+
+test_stats_model_filter() {
+    local out
+    out=$(cli stats --model fake-small 2>&1)
+    if printf '%s' "$out" | grep -q 'usage (today) · model fake-small'; then
+        pass "stats --model: restricts the usage summary"
+    else
+        fail "stats --model: restricts the usage summary" "$out"
+    fi
+}
+
 test_stats_unknown_flag() {
     local code err
     err=$(cli stats --nope 2>&1 >/dev/null)
@@ -856,6 +889,9 @@ test_models_table
 test_models_json
 test_models_unauthorized
 test_stats_prints_counters
+test_stats_range_window
+test_stats_rejects_unknown_range
+test_stats_model_filter
 test_stats_json_includes_usage
 test_stats_unknown_flag
 test_models_status_adds_loaded_and_size

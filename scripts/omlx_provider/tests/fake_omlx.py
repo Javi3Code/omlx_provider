@@ -163,7 +163,18 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authorized():
                 self._send_unauthorized()
                 return
-            self._send_json(200, self.ADMIN_USAGE)
+            from urllib.parse import parse_qs, urlsplit
+
+            query = parse_qs(urlsplit(self.path).query)
+            range_value = (query.get("range") or ["today"])[0]
+            if range_value not in ("today", "yesterday", "7d", "30d", "90d", "month"):
+                self._send_json(422, {"detail": "invalid range"})
+                return
+            payload = dict(self.ADMIN_USAGE)
+            payload["range"] = range_value
+            if query.get("model"):
+                payload["model"] = query["model"][0]
+            self._send_json(200, payload)
             return
         if path == CHAT_PATH:
             self.send_response(405)
