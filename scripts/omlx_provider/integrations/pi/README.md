@@ -6,7 +6,9 @@ provider block of that file from what the server is actually serving, so the lis
 never rots when a model is added or renamed.
 
 It is the only Pi-aware code in the repository. Everything else works with any
-OpenAI-compatible client through `omlx serve`.
+OpenAI-compatible client through the OMLX server's own `omlx serve` — or, when
+you want session tracking, through this binary's proxy: `omlx-client serve`
+(see the repository README's `serve` section).
 
 ## Use it
 
@@ -117,4 +119,5 @@ stderr on success. It runs with no server and no network.
 ## Adding another integration
 
 Give it a directory here only if the client owns a config file that has to be
-kept in sync. Otherwise point the client at `omlx serve` and skip the code.
+kept in sync. Otherwise point the client at the OMLX server (`omlx serve`) or
+at `omlx-client serve` for the session-aware proxy, and skip the code.

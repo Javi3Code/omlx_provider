@@ -51,6 +51,7 @@ install is present. It is idempotent.
 | Command | What it does |
 | --- | --- |
 | `omlx-client chat [flags] <prompt...>` | one prompt, streamed by default |
+| `omlx-client serve [--port N] [--sessions-log PATH]` | session-aware proxy with degradation detection |
 | `omlx-client models [--status] [--json]` | what the server is serving |
 | `omlx-client stats [--json] [--usage]` | the server's own counters |
 | `omlx-client config [--json] [--show-key]` | which layer supplied each setting |
@@ -91,6 +92,61 @@ omlx-client chat --stats "count to three"
 
 `--stats` also asks the server for usage on streamed answers; when the server
 reports none, it says so on stderr.
+
+### serve
+
+`serve` is a session-aware proxy in front of the OMLX server. It is not a
+replacement for `omlx serve` — the OMLX server keeps serving — and it is not a
+plain passthrough either: it exists to watch sessions. Point any
+OpenAI-compatible client at `http://127.0.0.1:<port>` (same path prefix as the
+upstream base URL) and it forwards every request with this binary's own
+credentials; the client's key never reaches the upstream.
+
+```bash
+omlx-client serve --port 8080 --sessions-log ~/omlx-sessions.jsonl
+curl http://127.0.0.1:8080/healthz   # {"ok":true} — local, upstream not needed
+curl http://127.0.0.1:8080/sessions  # every session the proxy has seen
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--port <N>` | port to listen on (default: 8080, config `serve.port`) |
+| `--sessions-log <PATH>` | one JSON line per chat turn (default: config `serve.sessions_log`) |
+
+CLI flags beat the config; the config beats the defaults. Streaming answers
+pass through byte for byte. The proxy's own endpoints are `/healthz` and
+`GET /sessions`; everything else forwards.
+
+**Detection semantics.** A session is identified with zero cooperation from
+the client: the model plus the messages up to and including the first user
+message — a prefix every turn of one conversation re-sends byte for byte. Per
+turn the proxy records the server's own usage numbers (prompt / completion /
+reasoning / cached tokens, tok/s, ttft). The session's baseline is the median
+tok/s of its first `baseline_turns` turns; once it has `degrade_min_turns`
+turns, current tok/s under `degrade_ratio` of the baseline flags `degraded`.
+`context_pressure` is prompt tokens over the model's `max_model_len` from the
+catalog, and `cache_ratio` is cached over prompt tokens. `degraded` is a
+verdict to act on, not an error: the proxy keeps forwarding either way.
+
+```json
+{
+  "serve": {
+    "port": 8080,
+    "sessions_log": "/Users/you/omlx-sessions.jsonl",
+    "degrade_ratio": 0.6,
+    "baseline_turns": 5,
+    "degrade_min_turns": 4
+  }
+}
+```
+
+To point Pi (or any OpenAI-compatible client) at the proxy, set the base URL
+to the proxy port — `OMLX_BASE_URL=http://127.0.0.1:8080/v1` or the config
+file's `base_url` — and run the sync; `integrations/pi/README.md` has the
+details.
+
+Known limitations: JSONL log write failures are silent, and non-streaming
+responses over 1 MiB report no usage (streaming is unaffected).
 
 ### models
 

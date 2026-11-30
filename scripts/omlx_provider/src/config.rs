@@ -42,6 +42,8 @@ pub struct Config {
     pub paths: Paths,
     /// Concurrency and rate limits for the proxy.
     pub limits: Limits,
+    /// Settings for the `serve` subcommand.
+    pub serve: ServeConfig,
 }
 
 /// Endpoint names under the base URL. They are OpenAI's defaults, but a server
@@ -179,6 +181,73 @@ impl Limits {
         }
         builder.build()
     }
+}
+
+/// Settings for `serve`, layered like the rest: a `"serve"` object in the
+/// config file (or `OMLX_SERVE_JSON` in the environment) per-field over the
+/// defaults. CLI flags beat both.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServeConfig {
+    /// Port the proxy listens on.
+    pub port: u16,
+    /// Optional path for the per-turn JSONL session log.
+    pub sessions_log: Option<String>,
+    /// Current speed under this fraction of the baseline flags degradation.
+    pub degrade_ratio: f64,
+    /// How many of a session's first turns define its baseline.
+    pub baseline_turns: usize,
+    /// Minimum turns before a session can be called degraded.
+    pub degrade_min_turns: usize,
+}
+
+impl Default for ServeConfig {
+    fn default() -> Self {
+        Self {
+            port: 8080,
+            sessions_log: None,
+            degrade_ratio: 0.6,
+            baseline_turns: 5,
+            degrade_min_turns: 4,
+        }
+    }
+}
+
+/// Resolve serve settings from an optional environment object and config
+/// file. Pure: no IO, testable. Environment wins per-field over the file.
+fn decide_serve(env: Option<&Value>, file: Option<&Value>) -> ServeConfig {
+    let mut serve = ServeConfig::default();
+    for source in [file, env] {
+        let Some(value) = source.and_then(|value| value.get("serve")) else {
+            continue;
+        };
+        if let Some(port) = value.get("port").and_then(Value::as_u64) {
+            if (1..=65535).contains(&port) {
+                serve.port = port as u16;
+            }
+        }
+        if let Some(path) = value.get("sessions_log").and_then(Value::as_str) {
+            let path = path.trim();
+            if !path.is_empty() {
+                serve.sessions_log = Some(path.to_string());
+            }
+        }
+        if let Some(ratio) = value.get("degrade_ratio").and_then(Value::as_f64) {
+            if ratio.is_finite() && ratio > 0.0 && ratio <= 1.0 {
+                serve.degrade_ratio = ratio;
+            }
+        }
+        if let Some(turns) = value.get("baseline_turns").and_then(Value::as_u64) {
+            if turns >= 1 {
+                serve.baseline_turns = turns as usize;
+            }
+        }
+        if let Some(turns) = value.get("degrade_min_turns").and_then(Value::as_u64) {
+            if turns >= 1 {
+                serve.degrade_min_turns = turns as usize;
+            }
+        }
+    }
+    serve
 }
 
 /// Resolve limits from an optional environment object and config file.
@@ -370,6 +439,10 @@ pub fn resolve() -> Result<Config, String> {
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
     let limits = decide_limits(limits_env.as_ref(), file.as_ref());
 
+    let serve_env = env_nonempty("OMLX_SERVE_JSON")
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let serve = decide_serve(serve_env.as_ref(), file.as_ref());
+
     Ok(Config {
         base_url,
         endpoint,
@@ -380,6 +453,7 @@ pub fn resolve() -> Result<Config, String> {
         model,
         paths,
         limits,
+        serve,
     })
 }
 
@@ -585,6 +659,58 @@ mod tests {
         if let Some(path) = default_config_path() {
             assert!(path.ends_with("ai_suite/configs/omlx/env.json"), "{}", path.display());
         }
+    }
+
+    #[test]
+    fn serve_defaults_when_unconfigured() {
+        let serve = decide_serve(None, None);
+        assert_eq!(serve, ServeConfig::default());
+        assert_eq!(serve.port, 8080);
+        assert_eq!(serve.sessions_log, None);
+    }
+
+    #[test]
+    fn serve_comes_from_the_config_file() {
+        let file = json!({"serve": {
+            "port": 9100,
+            "sessions_log": "/tmp/omlx-sessions.jsonl",
+            "degrade_ratio": 0.5,
+            "baseline_turns": 3,
+            "degrade_min_turns": 2
+        }});
+        let serve = decide_serve(None, Some(&file));
+        assert_eq!(serve.port, 9100);
+        assert_eq!(serve.sessions_log.as_deref(), Some("/tmp/omlx-sessions.jsonl"));
+        assert_eq!(serve.degrade_ratio, 0.5);
+        assert_eq!(serve.baseline_turns, 3);
+        assert_eq!(serve.degrade_min_turns, 2);
+    }
+
+    #[test]
+    fn serve_environment_beats_file_per_field() {
+        let file = json!({"serve": {"port": 9100, "degrade_ratio": 0.5}});
+        let env = json!({"serve": {"port": 9200}});
+        let serve = decide_serve(Some(&env), Some(&file));
+        assert_eq!(serve.port, 9200);
+        assert_eq!(serve.degrade_ratio, 0.5);
+    }
+
+    #[test]
+    fn serve_rejects_out_of_range_values_by_keeping_defaults() {
+        let file = json!({"serve": {
+            "port": 0,
+            "degrade_ratio": 1.5,
+            "baseline_turns": 0,
+            "degrade_min_turns": 0
+        }});
+        let serve = decide_serve(None, Some(&file));
+        assert_eq!(serve, ServeConfig::default());
+    }
+
+    #[test]
+    fn serve_blank_sessions_log_stays_unset() {
+        let file = json!({"serve": {"sessions_log": "   "}});
+        assert_eq!(decide_serve(None, Some(&file)).sessions_log, None);
     }
 
     #[test]

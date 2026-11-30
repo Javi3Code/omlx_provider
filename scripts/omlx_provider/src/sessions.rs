@@ -16,12 +16,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 
-/// Baseline window: the first turns of a session define its normal speed.
-const BASELINE_WINDOW: usize = 5;
-/// A session is a candidate for degradation only after this many turns.
-const DEGRADE_TURNS: usize = 4;
-/// Current speed below this fraction of the baseline flags degradation.
-const DEGRADE_RATIO: f64 = 0.6;
+/// Detection thresholds, configurable through the `serve` config section.
+/// These defaults match the original constants.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thresholds {
+    /// How many of a session's first turns define its baseline.
+    pub baseline_window: usize,
+    /// A session is a candidate for degradation only after this many turns.
+    pub degrade_after_turns: usize,
+    /// Current speed below this fraction of the baseline flags degradation.
+    pub degrade_ratio: f64,
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Thresholds { baseline_window: 5, degrade_after_turns: 4, degrade_ratio: 0.6 }
+    }
+}
+
 /// Per-session usage history kept in memory.
 const MAX_USAGES: usize = 64;
 /// Sessions kept before the oldest by last-seen are pruned.
@@ -115,16 +127,26 @@ pub struct SessionState {
     pub usages: Vec<Usage>,
     pub last_seen: u64,
     pub max_model_len: Option<f64>,
+    thresholds: Thresholds,
 }
 
 impl SessionState {
     pub fn new(model: &str, max_model_len: Option<f64>) -> SessionState {
+        SessionState::with_thresholds(model, max_model_len, Thresholds::default())
+    }
+
+    pub fn with_thresholds(
+        model: &str,
+        max_model_len: Option<f64>,
+        thresholds: Thresholds,
+    ) -> SessionState {
         SessionState {
             model: model.to_string(),
             turns: 0,
             usages: Vec::new(),
             last_seen: 0,
             max_model_len,
+            thresholds,
         }
     }
 
@@ -134,7 +156,7 @@ impl SessionState {
         let mut values: Vec<f64> = self
             .usages
             .iter()
-            .take(BASELINE_WINDOW)
+            .take(self.thresholds.baseline_window)
             .filter_map(|usage| usage.tps)
             .collect();
         median(&mut values)
@@ -147,8 +169,8 @@ impl SessionState {
         let baseline = self.baseline_tps();
         let current = last.and_then(|usage| usage.tps);
         let degraded = match (baseline, current) {
-            (Some(baseline), Some(current)) if self.turns >= DEGRADE_TURNS => {
-                current < baseline * DEGRADE_RATIO
+            (Some(baseline), Some(current)) if self.turns >= self.thresholds.degrade_after_turns => {
+                current < baseline * self.thresholds.degrade_ratio
             }
             _ => false,
         };
@@ -188,10 +210,15 @@ pub struct Tracker {
     sessions: HashMap<String, SessionState>,
     lens: HashMap<String, f64>,
     log: Option<File>,
+    thresholds: Thresholds,
 }
 
 impl Tracker {
     pub fn new(log_path: Option<&str>) -> Result<Tracker, String> {
+        Tracker::with_thresholds(log_path, Thresholds::default())
+    }
+
+    pub fn with_thresholds(log_path: Option<&str>, thresholds: Thresholds) -> Result<Tracker, String> {
         let log = match log_path {
             Some(path) => Some(
                 OpenOptions::new()
@@ -202,7 +229,7 @@ impl Tracker {
             ),
             None => None,
         };
-        Ok(Tracker { sessions: HashMap::new(), lens: HashMap::new(), log })
+        Ok(Tracker { sessions: HashMap::new(), lens: HashMap::new(), log, thresholds })
     }
 
     pub fn max_model_len(&self, model: &str) -> Option<f64> {
@@ -226,7 +253,7 @@ impl Tracker {
         let state = self
             .sessions
             .entry(key.to_string())
-            .or_insert_with(|| SessionState::new(model, max_len));
+            .or_insert_with(|| SessionState::with_thresholds(model, max_len, self.thresholds));
         if state.max_model_len.is_none() {
             state.max_model_len = max_len;
         }

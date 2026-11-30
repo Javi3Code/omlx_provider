@@ -825,6 +825,94 @@ print("ok" if [line["turn"] for line in lines] == [1, 2] and all(line["session"]
     stop_proxy
 }
 
+test_serve_reads_port_and_log_from_config() {
+    local cfg port out
+    port=$(free_port)
+    cfg="$TMP/serve-env.json"
+    cat >"$cfg" <<JSON
+{
+  "base_url": "$BASE_URL",
+  "api_key": "testkey",
+  "serve": {"port": $port, "sessions_log": "$TMP/config-sessions.jsonl"}
+}
+JSON
+    rm -f "$TMP/config-sessions.jsonl"
+    env OMLX_CONFIG="$cfg" "$BIN" serve >"$TMP/serve.out" 2>"$TMP/serve.err" &
+    SERVE_PID=$!
+    local i=0
+    while [ "$i" -lt 200 ]; do
+        if curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/healthz"; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    if ! curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/healthz"; then
+        fail "serve: port and sessions_log come from the config file" \
+            "proxy did not come up on $port: $(cat "$TMP/serve.err")"
+        stop_proxy
+        return
+    fi
+    curl -s -o /dev/null -m 10 -X POST "http://127.0.0.1:$port$PREFIX/chat/completions" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"fake-small","messages":[{"role":"user","content":"hola"}],"stream":true}'
+    stop_proxy
+    if [ -s "$TMP/config-sessions.jsonl" ]; then
+        pass "serve: port and sessions_log come from the config file"
+    else
+        fail "serve: port and sessions_log come from the config file" \
+            "no JSONL at the configured path"
+    fi
+}
+
+test_doctor_checks_the_serve_proxy() {
+    local cfg port out
+    port=$(free_port)
+    cfg="$TMP/serve-env.json"
+    if [ ! -f "$cfg" ]; then
+        cat >"$cfg" <<JSON
+{
+  "base_url": "$BASE_URL",
+  "api_key": "testkey",
+  "serve": {"port": $port}
+}
+JSON
+    fi
+
+    # Dead port: warn, not FAIL (the proxy is optional infrastructure).
+    out=$(env OMLX_CONFIG="$cfg" "$BIN" doctor 2>/dev/null)
+    if echo "$out" | grep -q 'warn.*serve.*not answering'; then
+        pass "doctor: warns when the configured serve proxy is down"
+    else
+        fail "doctor: warns when the configured serve proxy is down" "$(echo "$out" | grep serve)"
+    fi
+
+    # Live proxy: ok.
+    env OMLX_CONFIG="$cfg" "$BIN" serve >"$TMP/serve.out" 2>"$TMP/serve.err" &
+    SERVE_PID=$!
+    local i=0
+    while [ "$i" -lt 200 ]; do
+        curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/healthz" && break
+        i=$((i + 1))
+        sleep 0.05
+    done
+    out=$(env OMLX_CONFIG="$cfg" "$BIN" doctor 2>/dev/null)
+    if echo "$out" | grep -q 'ok.*serve.*healthz'; then
+        pass "doctor: ok when the serve proxy answers"
+    else
+        fail "doctor: ok when the serve proxy answers" "$(echo "$out" | grep serve)"
+    fi
+    stop_proxy
+
+    # No serve section in the config: the check is absent, not warn.
+    out=$(cli doctor 2>/dev/null)
+    if echo "$out" | grep -q ' serve '; then
+        fail "doctor: skips the serve check when unconfigured" "$(echo "$out" | grep serve)"
+    else
+        pass "doctor: skips the serve check when unconfigured"
+    fi
+}
+
 test_serve_proxy_suite() {
     # One proxy instance shared by the checks above, then stopped.
     test_serve_healthz_answers_locally
@@ -839,6 +927,8 @@ test_serve_proxy_suite() {
     test_serve_rejects_port_zero
     stop_proxy
     test_serve_tracks_sessions_and_logs_jsonl
+    test_serve_reads_port_and_log_from_config
+    test_doctor_checks_the_serve_proxy
 }
 
 # ------------------------------------------------------------------ chat ---

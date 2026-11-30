@@ -28,8 +28,10 @@ use jai_inference_rate_limiter_adapter::RateLimiter;
 const USAGE: &str = "\
 usage: omlx-client serve [--port N] [--sessions-log PATH]
 
-    --port <N>              port to listen on (default: 8080); 1-65535, not 0
+    --port <N>              port to listen on (default: 8080, config serve.port);
+                            1-65535, not 0
     --sessions-log <PATH>   append one JSON line per chat turn to this file
+                            (default: config serve.sessions_log)
     -h, --help
 
 Sits between an OpenAI-compatible client and the OMLX server: every
@@ -37,14 +39,17 @@ request is forwarded to the configured base URL with this binary's
 credentials, and streaming answers pass through unchanged. /healthz
 answers locally; GET /sessions reports every session the proxy has
 seen, its per-turn usage, baseline speed and degradation verdict.
+Detection thresholds (degrade_ratio, baseline_turns, degrade_min_turns)
+come from the config serve section; CLI flags beat the config.
 
 The client must use the same path prefix as the upstream base URL.
 ";
 
-const DEFAULT_PORT: u16 = 8080;
-/// Requests carry a whole conversation; generous, but not unbounded.
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// Non-streaming responses are buffered for usage parsing up to this size.
+/// Beyond it the buffer stops growing and that turn reports no usage: a chat
+/// answer over 1 MiB is rare, and capping keeps memory bounded per request.
+/// (Streaming answers are unaffected: usage is read from SSE events.)
 const MAX_CAPTURE_BYTES: usize = 1024 * 1024;
 
 /// What the proxy learned about one chat request before forwarding it.
@@ -55,7 +60,7 @@ struct ChatWatch {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    let mut port = DEFAULT_PORT;
+    let mut port: Option<u16> = None;
     let mut sessions_log: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
@@ -63,11 +68,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         match arg {
             "--port" => {
                 let value = args.get(index + 1).ok_or_else(|| "--port needs a value".to_string())?;
-                port = value
-                    .parse::<u16>()
-                    .ok()
-                    .filter(|port| *port > 0)
-                    .ok_or_else(|| format!("--port expects a number between 1 and 65535, got {value:?}"))?;
+                port = Some(
+                    value
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|port| *port > 0)
+                        .ok_or_else(|| format!("--port expects a number between 1 and 65535, got {value:?}"))?,
+                );
                 index += 1;
             }
             "--sessions-log" => {
@@ -85,8 +92,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     let config = Arc::new(config::resolve()?);
+    // Config values are the defaults; explicit CLI flags win over both.
+    let port = port.unwrap_or(config.serve.port);
+    let sessions_log = sessions_log.or_else(|| config.serve.sessions_log.clone());
     let limiter = Arc::new(RateLimiter::new(config.limits.adapter_config()));
-    let mut tracker = sessions::Tracker::new(sessions_log.as_deref())?;
+    let thresholds = sessions::Thresholds {
+        baseline_window: config.serve.baseline_turns,
+        degrade_after_turns: config.serve.degrade_min_turns,
+        degrade_ratio: config.serve.degrade_ratio,
+    };
+    let mut tracker = sessions::Tracker::with_thresholds(sessions_log.as_deref(), thresholds)?;;
     // Context windows come from the catalog, best effort: the proxy starts
     // before models load too, and /healthz must work while the upstream is
     // down. Sessions without a lens simply report no context pressure.
