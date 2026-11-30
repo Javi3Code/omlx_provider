@@ -135,10 +135,28 @@ verdict to act on, not an error: the proxy keeps forwarding either way.
     "sessions_log": "/Users/you/omlx-sessions.jsonl",
     "degrade_ratio": 0.6,
     "baseline_turns": 5,
-    "degrade_min_turns": 4
+    "degrade_min_turns": 4,
+    "compaction": {
+      "enabled": false,
+      "keep_recent": 8,
+      "max_summary_tokens": 512
+    }
   }
 }
 ```
+
+**Compaction (opt-in).** With `compaction.enabled`, a degraded session is
+continued compacted and the third party never notices: the proxy asks the same
+model for a summary of the older half, caches it per session, and forwards
+`[system] + [summary] + [recent tail]` instead of the full history the client
+re-sent. Tool-call pairs are never split — the middle stops before the first
+message carrying `tool_calls`, `tool_call_id` or role `tool`, so those stay
+verbatim with their pairing intact. It triggers on the degraded verdict and
+also one turn early when the newest speed is already under the ratio (the
+summary is cached, so a session that recovers keeps it). Fail-open: if the
+summary request fails, the original history is forwarded untouched and that
+session is not retried for the life of the proxy. The honest limit: the summary
+comes from the same local model, so its quality is the model's.
 
 To point Pi (or any OpenAI-compatible client) at the proxy, set the base URL
 to the proxy port — `OMLX_BASE_URL=http://127.0.0.1:8080/v1` or the config

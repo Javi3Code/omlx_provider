@@ -127,7 +127,16 @@ pub struct SessionState {
     pub usages: Vec<Usage>,
     pub last_seen: u64,
     pub max_model_len: Option<f64>,
-    thresholds: Thresholds,
+    pub thresholds: Thresholds,
+    /// Compaction state.
+    pub compacted: bool,
+    /// Cached summary: (summary_text, middle_len).
+    pub compaction_cache: Option<(String, usize)>,
+    /// If the last compaction attempt failed.
+    pub compaction_failed: bool,
+    /// How many messages the last forwarded body carried, original vs compacted.
+    pub original_len: Option<usize>,
+    pub compacted_len: Option<usize>,
 }
 
 impl SessionState {
@@ -147,6 +156,11 @@ impl SessionState {
             last_seen: 0,
             max_model_len,
             thresholds,
+            compacted: false,
+            compaction_cache: None,
+            compaction_failed: false,
+            original_len: None,
+            compacted_len: None,
         }
     }
 
@@ -162,18 +176,35 @@ impl SessionState {
         median(&mut values)
     }
 
+    /// The recorded verdict: current speed under the ratio after enough turns.
+    pub fn is_degraded(&self) -> bool {
+        match (self.baseline_tps(), self.usages.last().and_then(|usage| usage.tps)) {
+            (Some(baseline), Some(current)) if self.turns >= self.thresholds.degrade_after_turns => {
+                current < baseline * self.thresholds.degrade_ratio
+            }
+            _ => false,
+        }
+    }
+
+    /// One turn short of the verdict: enough turns to judge, and the newest
+    /// speed already under the ratio. Compacting here acts on the turn that
+    /// reports the drop instead of the one after it; the summary is cached, so
+    /// a session that recovers keeps its cache and nothing is wasted.
+    pub fn is_degrading(&self) -> bool {
+        match (self.baseline_tps(), self.usages.last().and_then(|usage| usage.tps)) {
+            (Some(baseline), Some(current)) if self.turns + 1 >= self.thresholds.degrade_after_turns => {
+                current < baseline * self.thresholds.degrade_ratio
+            }
+            _ => false,
+        }
+    }
+
     /// JSON view for `/sessions` and the JSONL log: last usage, baseline,
     /// degradation verdict, context pressure and cache ratio.
     pub fn view(&self) -> Value {
         let last = self.usages.last();
         let baseline = self.baseline_tps();
-        let current = last.and_then(|usage| usage.tps);
-        let degraded = match (baseline, current) {
-            (Some(baseline), Some(current)) if self.turns >= self.thresholds.degrade_after_turns => {
-                current < baseline * self.thresholds.degrade_ratio
-            }
-            _ => false,
-        };
+        let degraded = self.is_degraded();
 
         let mut map = Map::new();
         map.insert("model".to_string(), json!(self.model));
@@ -200,6 +231,15 @@ impl SessionState {
         }
         if let Some(max_len) = self.max_model_len {
             map.insert("max_model_len".to_string(), json!(max_len));
+        }
+        if self.compacted {
+            map.insert("compacted".to_string(), json!(true));
+            if let Some(len) = self.original_len {
+                map.insert("original_messages".to_string(), json!(len));
+            }
+            if let Some(len) = self.compacted_len {
+                map.insert("compacted_messages".to_string(), json!(len));
+            }
         }
         Value::Object(map)
     }
@@ -274,6 +314,9 @@ impl Tracker {
             "stream": stream,
             "degraded": state.view().get("degraded").cloned().unwrap_or(Value::Bool(false)),
             "usage": usage.map(|usage| usage.to_json()).unwrap_or(Value::Null),
+            "compacted": state.compacted,
+            "original_messages": state.original_len.map(|len| json!(len)),
+            "compacted_messages": state.compacted_len.map(|len| json!(len)),
         });
         if let Some(log) = &mut self.log {
             let _ = writeln!(log, "{line}");
@@ -292,7 +335,17 @@ impl Tracker {
         }
     }
 
-    /// Everything the proxy knows, for `GET /sessions`.
+    /// Read access to one session's state.
+    pub fn session(&self, key: &str) -> Option<&SessionState> {
+        self.sessions.get(key)
+    }
+
+    /// Mutable access to one session's state.
+    pub fn session_mut(&mut self, key: &str) -> Option<&mut SessionState> {
+        self.sessions.get_mut(key)
+    }
+
+    /// Read access to one session's state.
     pub fn snapshot(&self) -> Value {
         let mut sessions: Vec<(u64, Value)> = self
             .sessions

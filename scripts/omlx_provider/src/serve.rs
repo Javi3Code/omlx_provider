@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Map, Value};
 
 use crate::catalog;
+use crate::compact;
 use crate::config::{self, Config};
 use crate::http::{self, Request};
 use crate::sessions::{self, session_key, Usage};
@@ -57,6 +58,7 @@ struct ChatWatch {
     model: String,
     session: String,
     stream: bool,
+    messages: Vec<Value>,
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -211,6 +213,7 @@ fn route(
                         session: session_key(&model, &messages),
                         model,
                         stream,
+                        messages: messages.clone(),
                     });
                 }
                 if stream {
@@ -218,6 +221,87 @@ fn route(
                     // usage is the whole point of watching. The extra chunk a
                     // strict client receives is the standard OpenAI shape.
                     forwarded = Some(patch_include_usage(value));
+                }
+            }
+        }
+    }
+
+    // Phase 2: transparent compaction. When a watched session is degraded
+    // and compaction is enabled, the history is rewritten before forwarding:
+    // [system] + [summary of the middle] + [recent tail]. The third party
+    // keeps re-sending its full history; the upstream just sees the compacted
+    // one. Fail-open: any failure forwards the original body untouched.
+    let mut compaction_applied: Option<(usize, usize)> = None;
+    if let Some(watch) = &watch {
+        if config.serve.compaction.enabled {
+            // The verdict is evaluated on the turns already recorded, so a
+            // session degrades on the turn that reports the drop and compacts
+            // from the next one. To act on the same turn, a session close to
+            // its threshold (enough turns, current speed trending down) also
+            // summarizes: the summary is cached, so nothing is wasted if the
+            // session recovers.
+            let needs_summary = tracker
+                .lock()
+                .map(|tracker| {
+                    tracker
+                        .session(&watch.session)
+                        .map(|state| {
+                            (state.is_degraded() || state.is_degrading())
+                                && state.compaction_cache.is_none()
+                                && !state.compaction_failed
+                        })
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if needs_summary {
+                match summarize(config, watch) {
+                    Ok(text) => {
+                        if let Ok(mut tracker) = tracker.lock() {
+                            if let Some(state) = tracker.session_mut(&watch.session) {
+                                state.compaction_cache = Some((text, 0));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("omlx-client: compaction summary failed, forwarding the original history: {err}");
+                        if let Ok(mut tracker) = tracker.lock() {
+                            if let Some(state) = tracker.session_mut(&watch.session) {
+                                state.compaction_failed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            // With a cached summary (just created or from a previous turn),
+            // rewrite the history now.
+            let cached = tracker
+                .lock()
+                .ok()
+                .and_then(|tracker| {
+                    tracker
+                        .session(&watch.session)
+                        .and_then(|state| state.compaction_cache.clone())
+                });
+            if let Some((summary_text, _)) = cached {
+                let original_len = watch.messages.len();
+                let compacted_messages = compact::rewritten(
+                    &watch.messages,
+                    &summary_text,
+                    config.serve.compaction.keep_recent,
+                );
+                let compacted_len = compacted_messages.len();
+                if let Some(mut value) = forwarded
+                    .take()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                {
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("messages".to_string(), Value::Array(compacted_messages));
+                        if watch.stream {
+                            patch_include_usage_in_place(&mut value);
+                        }
+                        forwarded = Some(value.to_string().into_bytes());
+                        compaction_applied = Some((original_len, compacted_len));
+                    }
                 }
             }
         }
@@ -294,15 +378,62 @@ fn route(
             .or_else(|| serde_json::from_slice::<Value>(&buffered).ok())
             .and_then(|value| Usage::from_value(&value));
         if let Ok(mut tracker) = tracker.lock() {
+            // Mark the compaction BEFORE recording, so the JSONL line for this
+            // turn already carries it.
+            if let Some((original_len, compacted_len)) = compaction_applied {
+                if let Some(state) = tracker.session_mut(&watch.session) {
+                    state.compacted = true;
+                    state.original_len = Some(original_len);
+                    state.compacted_len = Some(compacted_len);
+                }
+            }
             tracker.record(&watch.session, &watch.model, usage, watch.stream);
         }
     }
     Ok(())
 }
 
-/// Add `stream_options.include_usage = true` without disturbing anything else
-/// the caller sent.
-fn patch_include_usage(mut value: Value) -> Vec<u8> {
+/// Ask the upstream model for a summary of a degraded session's middle. The
+/// same model, same credentials, non-streaming: a short, cheap request whose
+/// answer is cached for the rest of the session.
+fn summarize(config: &Config, watch: &ChatWatch) -> Result<String, String> {
+    let mut messages: Vec<Value> = Vec::new();
+    messages.push(json!({"role": "system", "content": compact::summarization_prompt()}));
+    for message in &watch.messages {
+        messages.push(message.clone());
+    }
+    // Keep the summarization request itself bounded: the recent tail plus the
+    // summary is what continues the session; older than that, the middle is
+    // what gets summarized, so send it whole but capped by the tail rules.
+    let payload = json!({
+        "model": watch.model,
+        "messages": messages,
+        "stream": false,
+        "max_tokens": config.serve.compaction.max_summary_tokens,
+    });
+    let body = payload.to_string();
+    let path = config.endpoint.joined(&config.paths.chat);
+    let request = Request {
+        method: "POST",
+        path: &path,
+        api_key: config.api_key.as_deref(),
+        body: Some(body.as_bytes()),
+        content_type: Some("application/json"),
+    };
+    let response = http::request_body(&config.endpoint, &request)?;
+    let value: Value = serde_json::from_slice(&response)
+        .map_err(|err| format!("invalid JSON from the summarizer: {err}"))?;
+    let text = value
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| "the summarizer returned no text".to_string())?;
+    Ok(text)
+}
+
+/// Add `stream_options.include_usage = true` to an already-parsed body.
+fn patch_include_usage_in_place(value: &mut Value) {
     if let Some(object) = value.as_object_mut() {
         let options = object
             .entry("stream_options")
@@ -311,6 +442,12 @@ fn patch_include_usage(mut value: Value) -> Vec<u8> {
             options.insert("include_usage".to_string(), Value::Bool(true));
         }
     }
+}
+
+/// Add `stream_options.include_usage = true` without disturbing anything else
+/// the caller sent.
+fn patch_include_usage(mut value: Value) -> Vec<u8> {
+    patch_include_usage_in_place(&mut value);
     value.to_string().into_bytes()
 }
 

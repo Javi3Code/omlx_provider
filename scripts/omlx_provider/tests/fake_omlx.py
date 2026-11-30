@@ -16,6 +16,7 @@ Behaviour is driven by the environment:
 import json
 import os
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 API_KEY = os.environ.get("OMLX_FAKE_API_KEY", "testkey")
@@ -36,6 +37,27 @@ USAGE = {
     "total_time": 0.09,
     "generation_tokens_per_second": 149.32,
 }
+
+# OMLX_FAKE_TPS_SEQUENCE="100,100,100,20" makes each chat request report the
+# next tok/s in the list (clamping to the last one), so a test can drive a
+# session into real degradation. Unset: the constant above, as always.
+TPS_SEQUENCE = [
+    float(value)
+    for value in os.environ.get("OMLX_FAKE_TPS_SEQUENCE", "").split(",")
+    if value.strip()
+]
+_tps_lock = threading.Lock()
+_tps_index = [0]
+
+
+def usage_for_request():
+    usage = dict(USAGE)
+    if TPS_SEQUENCE:
+        with _tps_lock:
+            index = min(_tps_index[0], len(TPS_SEQUENCE) - 1)
+            _tps_index[0] += 1
+        usage["generation_tokens_per_second"] = TPS_SEQUENCE[index]
+    return usage
 
 # The fake upstream can live under any prefix and use any endpoint names, so the
 # suite can prove that nothing in the client is tied to /v1, /models or
@@ -239,14 +261,14 @@ class Handler(BaseHTTPRequestHandler):
                         "finish_reason": "stop",
                     }
                 ],
-                "usage": USAGE,
+                "usage": usage_for_request(),
             },
         )
 
     def _send_stream(self, query, include_usage=False):
         events = self._sse_events()
         if include_usage:
-            events.insert(-1, ("data: " + json.dumps({"choices": [], "usage": USAGE}) + "\n\n").encode("utf-8"))
+            events.insert(-1, ("data: " + json.dumps({"choices": [], "usage": usage_for_request()}) + "\n\n").encode("utf-8"))
         if "framing=length" in query:
             body = b"".join(events)
             self.send_response(200)

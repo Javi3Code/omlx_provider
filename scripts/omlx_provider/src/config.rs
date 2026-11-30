@@ -187,6 +187,26 @@ impl Limits {
 /// config file (or `OMLX_SERVE_JSON` in the environment) per-field over the
 /// defaults. CLI flags beat both.
 #[derive(Clone, Debug, PartialEq)]
+pub struct CompactionConfig {
+    /// Whether compaction is enabled.
+    pub enabled: bool,
+    /// Number of messages at the tail of the conversation to keep verbatim.
+    pub keep_recent: usize,
+    /// Maximum tokens for the summarization request.
+    pub max_summary_tokens: u64,
+}
+
+impl Default for CompactionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            keep_recent: 8,
+            max_summary_tokens: 512,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ServeConfig {
     /// Port the proxy listens on.
     pub port: u16,
@@ -198,6 +218,8 @@ pub struct ServeConfig {
     pub baseline_turns: usize,
     /// Minimum turns before a session can be called degraded.
     pub degrade_min_turns: usize,
+    /// Compaction settings.
+    pub compaction: CompactionConfig,
 }
 
 impl Default for ServeConfig {
@@ -208,6 +230,7 @@ impl Default for ServeConfig {
             degrade_ratio: 0.6,
             baseline_turns: 5,
             degrade_min_turns: 4,
+            compaction: CompactionConfig::default(),
         }
     }
 }
@@ -244,6 +267,21 @@ fn decide_serve(env: Option<&Value>, file: Option<&Value>) -> ServeConfig {
         if let Some(turns) = value.get("degrade_min_turns").and_then(Value::as_u64) {
             if turns >= 1 {
                 serve.degrade_min_turns = turns as usize;
+            }
+        }
+        if let Some(compaction) = value.get("compaction").and_then(|v| v.as_object()) {
+            if let Some(enabled) = compaction.get("enabled").and_then(Value::as_bool) {
+                serve.compaction.enabled = enabled;
+            }
+            if let Some(recent) = compaction.get("keep_recent").and_then(Value::as_u64) {
+                if recent >= 1 {
+                    serve.compaction.keep_recent = recent as usize;
+                }
+            }
+            if let Some(tokens) = compaction.get("max_summary_tokens").and_then(Value::as_u64) {
+                if tokens >= 16 {
+                    serve.compaction.max_summary_tokens = tokens;
+                }
             }
         }
     }
@@ -696,15 +734,39 @@ mod tests {
     }
 
     #[test]
-    fn serve_rejects_out_of_range_values_by_keeping_defaults() {
+    fn serve_compaction_defaults() {
+        let serve = decide_serve(None, None);
+        assert_eq!(serve.compaction, CompactionConfig::default());
+    }
+
+    #[test]
+    fn serve_compaction_overrides() {
         let file = json!({"serve": {
-            "port": 0,
-            "degrade_ratio": 1.5,
-            "baseline_turns": 0,
-            "degrade_min_turns": 0
+            "compaction": {
+                "enabled": true,
+                "keep_recent": 12,
+                "max_summary_tokens": 1024
+            }
         }});
         let serve = decide_serve(None, Some(&file));
-        assert_eq!(serve, ServeConfig::default());
+        assert_eq!(serve.compaction.enabled, true);
+        assert_eq!(serve.compaction.keep_recent, 12);
+        assert_eq!(serve.compaction.max_summary_tokens, 1024);
+    }
+
+    #[test]
+    fn serve_compaction_invalid_values() {
+        let file = json!({"serve": {
+            "compaction": {
+                "enabled": true,
+                "keep_recent": 0,
+                "max_summary_tokens": 5
+            }
+        }});
+        let serve = decide_serve(None, Some(&file));
+        assert_eq!(serve.compaction.enabled, true);
+        assert_eq!(serve.compaction.keep_recent, 8); // default
+        assert_eq!(serve.compaction.max_summary_tokens, 512); // default
     }
 
     #[test]

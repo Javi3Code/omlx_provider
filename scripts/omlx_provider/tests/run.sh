@@ -913,6 +913,139 @@ JSON
     fi
 }
 
+test_serve_compaction_rewrites_degraded_history() {
+    local cfg port
+    port=$(free_port)
+    cfg="$TMP/compact-env.json"
+    cat >"$cfg" <<JSON
+{
+  "base_url": "http://127.0.0.1:$COMPACT_FAKE_PORT/v1",
+  "api_key": "testkey",
+  "serve": {
+    "port": $port,
+    "sessions_log": "$TMP/compact-sessions.jsonl",
+    "degrade_min_turns": 4,
+    "compaction": {"enabled": true, "keep_recent": 2}
+  }
+}
+JSON
+    rm -f "$TMP/compact-sessions.jsonl"
+    env OMLX_CONFIG="$cfg" "$BIN" serve >"$TMP/compact.out" 2>"$TMP/compact.err" &
+    SERVE_PID=$!
+    local i=0
+    while [ "$i" -lt 200 ]; do
+        curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/healthz" && break
+        i=$((i + 1))
+        sleep 0.05
+    done
+
+    # Six turns of ONE conversation, each re-sending the whole history, as the
+    # third party really does. The fake reports falling tok/s (100,100,100,
+    # 100,100,20), so the last turn is far under the baseline. The body is
+    # built by python3 so the JSON is always well formed.
+    python3 - "$port" <<'PYEOF'
+import json, sys, urllib.request
+port = sys.argv[1]
+url = f"http://127.0.0.1:{port}/v1/chat/completions"
+messages = [{"role": "user", "content": "start"}]
+# Seven turns: the drop lands on turn six, so the rewrite applies on turn
+# seven (the summary is cached on the turn that reports the drop).
+for turn in range(1, 8):
+    messages.append({"role": "assistant", "content": f"a{turn}"})
+    messages.append({"role": "user", "content": f"u{turn}"})
+    body = json.dumps({"model": "fake-small", "stream": True, "messages": messages}).encode()
+    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        response.read()
+PYEOF
+    sleep 0.3
+    local sessions compacted
+    sessions=$(curl -s -m 5 "http://127.0.0.1:$port/sessions")
+    stop_proxy
+
+    compacted=$(printf '%s' "$sessions" | python3 -c '
+import json, sys
+try:
+    session = json.load(sys.stdin)["sessions"][0]
+except Exception:
+    print("no-session"); raise SystemExit
+print("yes" if session.get("compacted") else "no")
+' 2>/dev/null)
+    if [ "$compacted" = "yes" ]; then
+        pass "serve: a degraded session gets compacted"
+    else
+        fail "serve: a degraded session gets compacted" "$sessions"
+    fi
+
+    if printf '%s' "$sessions" | python3 -c '
+import json, sys
+session = json.load(sys.stdin)["sessions"][0]
+original = session.get("original_messages")
+compacted = session.get("compacted_messages")
+assert isinstance(original, int) and isinstance(compacted, int), session
+assert compacted < original, (original, compacted)
+' 2>/dev/null; then
+        pass "serve: the compacted history is shorter than the original"
+    else
+        fail "serve: the compacted history is shorter than the original" "$sessions"
+    fi
+
+    if [ -s "$TMP/compact-sessions.jsonl" ] && grep -q '"compacted":true' "$TMP/compact-sessions.jsonl"; then
+        pass "serve: the JSONL log records the compaction"
+    else
+        fail "serve: the JSONL log records the compaction" "$(tail -2 "$TMP/compact-sessions.jsonl" 2>/dev/null)"
+    fi
+}
+
+test_serve_compaction_off_by_default() {
+    local cfg port configureq
+    port=$(free_port)
+    cfg="$TMP/nocompact-env.json"
+    cat >"$cfg" <<JSON
+{
+  "base_url": "http://127.0.0.1:$COMPACT_FAKE_PORT/v1",
+  "api_key": "testkey",
+  "serve": {"port": $port}
+}
+JSON
+    env OMLX_CONFIG="$cfg" "$BIN" serve >"$TMP/nocompact.out" 2>"$TMP/nocompact.err" &
+    SERVE_PID=$!
+    local i=0
+    while [ "$i" -lt 200 ]; do
+        curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/healthz" && break
+        i=$((i + 1))
+        sleep 0.05
+    done
+    python3 - "$port" <<'PYEOF'
+import json, sys, urllib.request
+port = sys.argv[1]
+url = f"http://127.0.0.1:{port}/v1/chat/completions"
+messages = [{"role": "user", "content": "start"}]
+# Seven turns: the drop lands on turn six, so the rewrite applies on turn
+# seven (the summary is cached on the turn that reports the drop).
+for turn in range(1, 8):
+    messages.append({"role": "assistant", "content": f"a{turn}"})
+    messages.append({"role": "user", "content": f"u{turn}"})
+    body = json.dumps({"model": "fake-small", "stream": True, "messages": messages}).encode()
+    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        response.read()
+PYEOF
+    sleep 0.3
+    local sessions
+    sessions=$(curl -s -m 5 "http://127.0.0.1:$port/sessions")
+    stop_proxy
+    if printf '%s' "$sessions" | python3 -c '
+import json, sys
+session = json.load(sys.stdin)["sessions"][0]
+assert not session.get("compacted"), session
+' 2>/dev/null; then
+        pass "serve: compaction stays off when not configured"
+    else
+        fail "serve: compaction stays off when not configured" "$sessions"
+    fi
+}
+
 test_serve_proxy_suite() {
     # One proxy instance shared by the checks above, then stopped.
     test_serve_healthz_answers_locally
@@ -929,6 +1062,24 @@ test_serve_proxy_suite() {
     test_serve_tracks_sessions_and_logs_jsonl
     test_serve_reads_port_and_log_from_config
     test_doctor_checks_the_serve_proxy
+
+    # Compaction needs its own upstream with a tok/s sequence: a degraded
+    # session is what triggers the rewrite.
+    COMPACT_FAKE_PORT=$(free_port)
+    env OMLX_FAKE_API_KEY="testkey" OMLX_FAKE_TPS_SEQUENCE="100,100,100,100,100,20" \
+        python3 "$FAKE" "$COMPACT_FAKE_PORT" >"$TMP/compact-fake.out" 2>&1 &
+    EXTRA_PID=$!
+    local i=0
+    while [ "$i" -lt 200 ]; do
+        curl -s -o /dev/null -m 1 -H "Authorization: Bearer testkey" \
+            "http://127.0.0.1:$COMPACT_FAKE_PORT/v1/models" && break
+        i=$((i + 1))
+        sleep 0.05
+    done
+    test_serve_compaction_rewrites_degraded_history
+    test_serve_compaction_off_by_default
+    kill "$EXTRA_PID" 2>/dev/null
+    EXTRA_PID=""
 }
 
 # ------------------------------------------------------------------ chat ---

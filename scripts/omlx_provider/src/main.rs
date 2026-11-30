@@ -5,6 +5,7 @@
 
 mod catalog;
 mod chat;
+mod compact;
 mod config;
 mod config_cmd;
 mod doctor;
