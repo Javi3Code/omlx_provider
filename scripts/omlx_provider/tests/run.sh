@@ -31,8 +31,10 @@ FAILED=""
 
 FAKE_PID=""
 EXTRA_PID=""
+SERVE_PID=""
 
 cleanup() {
+    [ -n "$SERVE_PID" ] && kill "$SERVE_PID" 2>/dev/null
     [ -n "$EXTRA_PID" ] && kill "$EXTRA_PID" 2>/dev/null
     [ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null
     rm -rf "$TMP"
@@ -594,6 +596,118 @@ test_setup_rejects_unknown_model() {
     fi
 }
 
+# ---------------------------------------------------------------- serve ---
+
+start_proxy() {
+    # The proxy forwards to the fake upstream at $BASE_URL.
+    SERVE_PORT=$(free_port)
+    env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
+        "$BIN" serve --port "$SERVE_PORT" >"$TMP/serve.out" 2>"$TMP/serve.err" &
+    SERVE_PID=$!
+    local i=0
+    while [ "$i" -lt 200 ]; do
+        if curl -s -o /dev/null -m 1 "http://127.0.0.1:$SERVE_PORT/healthz"; then
+            return 0
+        fi
+        i=$((i + 1))
+        sleep 0.05
+    done
+    return 1
+}
+
+stop_proxy() {
+    [ -n "$SERVE_PID" ] && kill "$SERVE_PID" 2>/dev/null
+    SERVE_PID=""
+}
+
+test_serve_healthz_answers_locally() {
+    local out code
+    if ! start_proxy; then
+        fail "serve: /healthz answers without the upstream" "proxy did not come up: $(cat "$TMP/serve.err")"
+        return
+    fi
+    out=$(curl -s -m 5 "http://127.0.0.1:$SERVE_PORT/healthz")
+    code=$?
+    if [ "$code" -eq 0 ] && echo "$out" | grep -q '"ok": *true'; then
+        pass "serve: /healthz answers without the upstream"
+    else
+        fail "serve: /healthz answers without the upstream" "exit $code: $out"
+    fi
+}
+
+test_serve_forwards_models_and_injects_auth() {
+    local out
+    # No Authorization header on the client side: the proxy must inject its own.
+    : >"$TMP/auth.log"
+    out=$(curl -s -m 5 "http://127.0.0.1:$SERVE_PORT$PREFIX/models")
+    if echo "$out" | grep -q 'fake-small' && grep -q 'Bearer testkey' "$TMP/auth.log"; then
+        pass "serve: forwards /models and injects the upstream key"
+    else
+        fail "serve: forwards /models and injects the upstream key" \
+            "models: $out; auth log: $(cat "$TMP/auth.log")"
+    fi
+}
+
+test_serve_replaces_client_key_with_configured_one() {
+    local out
+    # A wrong client key must not reach the upstream: the proxy's key wins.
+    : >"$TMP/auth.log"
+    out=$(curl -s -m 5 -H "Authorization: Bearer wrong-key" \
+        "http://127.0.0.1:$SERVE_PORT$PREFIX/models")
+    if echo "$out" | grep -q 'fake-small' && grep -q 'Bearer testkey' "$TMP/auth.log"; then
+        pass "serve: replaces the client key with the configured one"
+    else
+        fail "serve: replaces the client key with the configured one" \
+            "models: $out; auth log: $(cat "$TMP/auth.log")"
+    fi
+}
+
+test_serve_streams_chat_passthrough() {
+    local out
+    out=$(curl -s -m 10 -N -X POST "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"fake-small","messages":[{"role":"user","content":"ping"}],"stream":true}')
+    if echo "$out" | grep -q 'data: ' && echo "$out" | grep -q '\[DONE\]'; then
+        pass "serve: streams chat SSE through unchanged"
+    else
+        fail "serve: streams chat SSE through unchanged" "got: $out"
+    fi
+}
+
+test_serve_json_chat_passthrough() {
+    local out
+    out=$(curl -s -m 10 -X POST "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"fake-small","messages":[{"role":"user","content":"ping"}]}')
+    if echo "$out" | grep -q 'Hola, mundo|ping'; then
+        pass "serve: forwards non-streaming chat and its JSON body"
+    else
+        fail "serve: forwards non-streaming chat and its JSON body" "got: $out"
+    fi
+}
+
+test_serve_reports_upstream_errors() {
+    local code
+    code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' \
+        "http://127.0.0.1:$SERVE_PORT$PREFIX/nope")
+    if [ "$code" = "404" ]; then
+        pass "serve: passes upstream status codes through"
+    else
+        fail "serve: passes upstream status codes through" "got HTTP $code"
+    fi
+}
+
+test_serve_proxy_suite() {
+    # One proxy instance shared by the checks above, then stopped.
+    test_serve_healthz_answers_locally
+    test_serve_forwards_models_and_injects_auth
+    test_serve_replaces_client_key_with_configured_one
+    test_serve_streams_chat_passthrough
+    test_serve_json_chat_passthrough
+    test_serve_reports_upstream_errors
+    stop_proxy
+}
+
 # ------------------------------------------------------------------ chat ---
 
 test_chat_streams_text() {
@@ -908,6 +1022,7 @@ test_chat_sends_reasoning_and_sampling
 test_chat_stats_reports_usage
 test_chat_stats_asks_for_usage_when_streaming
 test_chat_rejects_bad_values
+test_serve_proxy_suite
 
 
 # The extension suite lives beside the CLI suite and is optional on its own.

@@ -57,6 +57,51 @@ pub struct Request<'a> {
     pub content_type: Option<&'a str>,
 }
 
+/// An inbound request head, as `serve` reads it from a client.
+#[derive(Debug)]
+pub struct RequestHead {
+    pub method: String,
+    /// Request target exactly as sent, query string included.
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+}
+
+impl RequestHead {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// Parse a raw inbound request head: `METHOD /target HTTP/1.1` plus headers.
+pub fn parse_request_head(raw: &str) -> Option<RequestHead> {
+    let mut lines = raw.lines();
+    let request_line = lines.next()?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+    let mut headers = Vec::new();
+    for line in lines {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+        }
+    }
+    Some(RequestHead { method, path, headers })
+}
+
+/// Read one inbound request head from the wire, headers included.
+pub fn read_request_head<R: BufRead>(reader: &mut R) -> io::Result<RequestHead> {
+    let raw = read_raw_head(reader)?;
+    parse_request_head(&raw)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed request head"))
+}
+
 pub struct Connection {
     reader: BufReader<TcpStream>,
     pub head: ResponseHead,
@@ -168,6 +213,13 @@ fn write_request(stream: &mut TcpStream, endpoint: &Endpoint, request: &Request)
 }
 
 fn read_head<R: BufRead>(reader: &mut R) -> io::Result<ResponseHead> {
+    let head_text = read_raw_head(reader)?;
+    parse_head(&head_text)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed response head"))
+}
+
+/// Read head bytes up to (and excluding) the blank line that ends them.
+fn read_raw_head<R: BufRead>(reader: &mut R) -> io::Result<String> {
     let mut buffer: Vec<u8> = Vec::new();
     loop {
         let mut line: Vec<u8> = Vec::new();
@@ -182,10 +234,42 @@ fn read_head<R: BufRead>(reader: &mut R) -> io::Result<ResponseHead> {
         let text = String::from_utf8_lossy(&line).to_string();
         if text.trim().is_empty() && buffer.len() > line.len() {
             // blank line: end of head
-            let head_text = String::from_utf8_lossy(&buffer).to_string();
-            return parse_head(&head_text)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed response head"));
+            return Ok(String::from_utf8_lossy(&buffer).to_string());
         }
+    }
+}
+
+/// Write a response head to a client. The body that follows is delimited by
+/// closing the connection, which is what makes SSE passthrough work.
+pub fn write_response_head(stream: &mut TcpStream, status: u16, content_type: &str) -> io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n",
+        reason(status)
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.flush()
+}
+
+/// Reason phrases for the statuses this binary emits itself. Upstream statuses
+/// pass through with their code; the phrase is cosmetic.
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        413 => "Payload Too Large",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Response",
     }
 }
 
@@ -349,6 +433,16 @@ mod tests {
         assert_eq!(framing_of(&head), Framing::Length(9));
         let head = parse_head("HTTP/1.1 200 OK\r\n\r\n").unwrap();
         assert_eq!(framing_of(&head), Framing::UntilEof);
+    }
+
+    #[test]
+    fn parses_inbound_request_head() {
+        let head = parse_request_head("POST /v1/chat/completions?x=1 HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n").unwrap();
+        assert_eq!(head.method, "POST");
+        assert_eq!(head.path, "/v1/chat/completions?x=1");
+        assert_eq!(head.header("content-length"), Some("2"));
+        assert_eq!(head.header("CONTENT-TYPE"), Some("application/json"));
+        assert!(parse_request_head("garbage").is_none());
     }
 
     #[test]
