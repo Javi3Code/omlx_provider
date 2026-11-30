@@ -373,10 +373,15 @@ fn route(
         .map_err(|err| format!("forwarding the response body: {err}"))?;
 
     if let Some(watch) = watch {
-        let usage = usage
-            .take()
-            .or_else(|| serde_json::from_slice::<Value>(&buffered).ok())
-            .and_then(|value| Usage::from_value(&value));
+        // A streamed answer carries `usage` inside its final event; a whole
+        // JSON answer carries it under `/usage`. Normalize both to the usage
+        // object before reading the numbers.
+        let usage = usage.take().or_else(|| {
+            serde_json::from_slice::<Value>(&buffered)
+                .ok()
+                .and_then(|value| value.get("usage").cloned())
+        });
+        let usage = usage.as_ref().and_then(Usage::from_value);
         if let Ok(mut tracker) = tracker.lock() {
             // Mark the compaction BEFORE recording, so the JSONL line for this
             // turn already carries it.
