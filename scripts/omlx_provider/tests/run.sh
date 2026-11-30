@@ -599,10 +599,11 @@ test_setup_rejects_unknown_model() {
 # ---------------------------------------------------------------- serve ---
 
 start_proxy() {
-    # The proxy forwards to the fake upstream at $BASE_URL.
+    # $1 = optional --sessions-log path. Forwards to the fake upstream.
     SERVE_PORT=$(free_port)
     env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
-        "$BIN" serve --port "$SERVE_PORT" >"$TMP/serve.out" 2>"$TMP/serve.err" &
+        "$BIN" serve --port "$SERVE_PORT" ${1:+--sessions-log "$1"} \
+        >"$TMP/serve.out" 2>"$TMP/serve.err" &
     SERVE_PID=$!
     local i=0
     while [ "$i" -lt 200 ]; do
@@ -771,6 +772,59 @@ done
     fi
 }
 
+test_serve_tracks_sessions_and_logs_jsonl() {
+    local out turn_line
+    if ! start_proxy "$TMP/sessions.jsonl"; then
+        fail "serve: session tracking with JSONL log" "proxy did not come up: $(cat "$TMP/serve.err")"
+        return
+    fi
+    # Two turns of one conversation: the prefix (first user message) repeats.
+    curl -s -o /dev/null -m 10 -X POST "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"fake-small","messages":[{"role":"user","content":"hola"}],"stream":true}'
+    curl -s -o /dev/null -m 10 -X POST "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"fake-small","messages":[{"role":"user","content":"hola"},{"role":"assistant","content":"chau"},{"role":"user","content":"seguimos"}],"stream":true}'
+
+    out=$(curl -s -m 5 "http://127.0.0.1:$SERVE_PORT/sessions")
+    if printf '%s' "$out" | python3 -c '
+import json, sys
+payload = json.load(sys.stdin)
+sessions = payload["sessions"]
+assert len(sessions) == 1, sessions
+session = sessions[0]
+assert session["turns"] == 2, session
+assert session["model"] == "fake-small", session
+assert session["usage"]["tps"] == 149.32, session
+assert session["usage"]["prompt_tokens"] == 14, session
+assert session["baseline_tps"] == 149.32, session
+assert session["max_model_len"] == 8192, session
+assert "context_pressure" in session, session
+' 2>/dev/null; then
+        pass "serve: /sessions reports one session with two turns of usage"
+    else
+        fail "serve: /sessions reports one session with two turns of usage" "$out"
+    fi
+
+    if [ -s "$TMP/sessions.jsonl" ] && [ "$(wc -l <"$TMP/sessions.jsonl" | tr -d ' ')" = "2" ]; then
+        turn_line=$(python3 -c '
+import json, sys
+with open(sys.argv[1]) as handle:
+    lines = [json.loads(line) for line in handle if line.strip()]
+print("ok" if [line["turn"] for line in lines] == [1, 2] and all(line["session"] == lines[0]["session"] for line in lines) else "bad")
+' "$TMP/sessions.jsonl" 2>/dev/null)
+        if [ "$turn_line" = "ok" ]; then
+            pass "serve: JSONL session log gets one line per turn"
+        else
+            fail "serve: JSONL session log gets one line per turn" "$(cat "$TMP/sessions.jsonl")"
+        fi
+    else
+        fail "serve: JSONL session log gets one line per turn" \
+            "log: $(cat "$TMP/sessions.jsonl" 2>/dev/null)"
+    fi
+    stop_proxy
+}
+
 test_serve_proxy_suite() {
     # One proxy instance shared by the checks above, then stopped.
     test_serve_healthz_answers_locally
@@ -784,6 +838,7 @@ test_serve_proxy_suite() {
     test_serve_rejects_oversized_body_with_413
     test_serve_rejects_port_zero
     stop_proxy
+    test_serve_tracks_sessions_and_logs_jsonl
 }
 
 # ------------------------------------------------------------------ chat ---

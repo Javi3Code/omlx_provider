@@ -11,6 +11,7 @@ mod doctor;
 mod http;
 mod models;
 mod serve;
+mod sessions;
 mod setup;
 mod stats;
 mod sse;
