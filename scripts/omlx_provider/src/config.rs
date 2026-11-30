@@ -40,6 +40,8 @@ pub struct Config {
     pub model: Option<String>,
     /// Endpoint names under the base URL.
     pub paths: Paths,
+    /// Concurrency and rate limits for the proxy.
+    pub limits: Limits,
 }
 
 /// Endpoint names under the base URL. They are OpenAI's defaults, but a server
@@ -140,6 +142,64 @@ fn read_json(path: &Path, what: &str) -> Result<Value, String> {
     }
     serde_json::from_str(&text)
         .map_err(|err| format!("{what} {} is not valid JSON: {err}", path.display()))
+}
+
+/// Concurrency and rate limits for the proxy, layered like the rest:
+/// environment > config file > defaults. The defaults protect a local OMLX
+/// server without throttling a single user: bounded concurrency, no RPM cap.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limits {
+    /// Maximum requests forwarded upstream at the same time.
+    pub max_concurrent: usize,
+    /// Maximum requests per minute (sliding window). `None` = no rate cap.
+    pub max_requests_per_minute: Option<usize>,
+    /// How long a lease may be held before reclamation. Defaults to the read
+    /// timeout: a live generation must never be reclaimed as a zombie.
+    pub slot_ttl: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_concurrent: 16,
+            max_requests_per_minute: None,
+            slot_ttl: READ_TIMEOUT,
+        }
+    }
+}
+
+impl Limits {
+    /// Build the adapter config from these limits.
+    pub fn adapter_config(&self) -> jai_inference_rate_limiter_adapter::Config {
+        let mut builder = jai_inference_rate_limiter_adapter::Config::builder()
+            .max_concurrent(self.max_concurrent)
+            .slot_ttl(self.slot_ttl);
+        if let Some(rpm) = self.max_requests_per_minute {
+            builder = builder.max_requests_per_minute(rpm);
+        }
+        builder.build()
+    }
+}
+
+/// Resolve limits from an optional environment object and config file.
+/// Pure: no IO, testable. Environment wins per-field over the file.
+fn decide_limits(env: Option<&Value>, file: Option<&Value>) -> Limits {
+    let mut limits = Limits::default();
+    for source in [file, env] {
+        let Some(value) = source.and_then(|value| value.get("limits")) else {
+            continue;
+        };
+        if let Some(n) = value.get("max_concurrent").and_then(Value::as_u64) {
+            limits.max_concurrent = n as usize;
+        }
+        if let Some(rpm) = value.get("max_requests_per_minute").and_then(Value::as_u64) {
+            limits.max_requests_per_minute = Some(rpm as usize);
+        }
+        if let Some(secs) = value.get("slot_ttl_secs").and_then(Value::as_u64) {
+            limits.slot_ttl = Duration::from_secs(secs);
+        }
+    }
+    limits
 }
 
 fn load_settings() -> Result<Option<Value>, String> {
@@ -306,6 +366,10 @@ pub fn resolve() -> Result<Config, String> {
     let model = file.as_ref().and_then(|value| text_of(value, "model"));
     let paths = Paths::from_file(file.as_ref());
 
+    let limits_env = env_nonempty("OMLX_LIMITS_JSON")
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let limits = decide_limits(limits_env.as_ref(), file.as_ref());
+
     Ok(Config {
         base_url,
         endpoint,
@@ -315,6 +379,7 @@ pub fn resolve() -> Result<Config, String> {
         config_file: path,
         model,
         paths,
+        limits,
     })
 }
 
@@ -520,5 +585,40 @@ mod tests {
         if let Some(path) = default_config_path() {
             assert!(path.ends_with("ai_suite/configs/omlx/env.json"), "{}", path.display());
         }
+    }
+
+    #[test]
+    fn limits_default_when_unconfigured() {
+        let limits = decide_limits(None, None);
+        assert_eq!(limits.max_concurrent, 16);
+        assert_eq!(limits.max_requests_per_minute, None);
+        assert_eq!(limits.slot_ttl, Duration::from_secs(600));
+    }
+
+    #[test]
+    fn limits_come_from_the_config_file() {
+        let file = json!({"limits": {"max_concurrent": 3, "max_requests_per_minute": 60, "slot_ttl_secs": 120}});
+        let limits = decide_limits(None, Some(&file));
+        assert_eq!(limits.max_concurrent, 3);
+        assert_eq!(limits.max_requests_per_minute, Some(60));
+        assert_eq!(limits.slot_ttl, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn limits_environment_beats_file() {
+        let file = json!({"limits": {"max_concurrent": 3}});
+        let env = json!({"limits": {"max_concurrent": 9, "max_requests_per_minute": 30}});
+        let limits = decide_limits(Some(&env), Some(&file));
+        assert_eq!(limits.max_concurrent, 9);
+        assert_eq!(limits.max_requests_per_minute, Some(30));
+    }
+
+    #[test]
+    fn limits_partial_config_keeps_defaults() {
+        let file = json!({"limits": {"max_requests_per_minute": 12}});
+        let limits = decide_limits(None, Some(&file));
+        assert_eq!(limits.max_concurrent, 16);
+        assert_eq!(limits.max_requests_per_minute, Some(12));
+        assert_eq!(limits.slot_ttl, Duration::from_secs(600));
     }
 }
