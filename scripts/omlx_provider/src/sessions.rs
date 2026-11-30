@@ -45,6 +45,9 @@ pub fn session_key(model: &str, messages: &[Value]) -> String {
     for message in messages {
         // `to_string` renders the same Value the same way every turn, which is
         // exactly the stability the key needs; content shape does not matter.
+        // serde_json's Map is a BTreeMap in this build (no `preserve_order`
+        // feature), so keys serialize sorted and a client that reshuffles its
+        // JSON key order between turns still hashes to the same session.
         text.push_str(&message.to_string());
         if message.get("role").and_then(Value::as_str) == Some("user") {
             break;
