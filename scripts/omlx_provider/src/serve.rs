@@ -23,6 +23,7 @@ use crate::config::{self, Config};
 use crate::http::{self, Request};
 use crate::sessions::{self, session_key, Usage};
 use crate::sse;
+use jai_inference_rate_limiter_adapter::RateLimiter;
 
 const USAGE: &str = "\
 usage: omlx-client serve [--port N] [--sessions-log PATH]
@@ -84,6 +85,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     let config = Arc::new(config::resolve()?);
+    let limiter = Arc::new(RateLimiter::new(config.limits.adapter_config()));
     let mut tracker = sessions::Tracker::new(sessions_log.as_deref())?;
     // Context windows come from the catalog, best effort: the proxy starts
     // before models load too, and /healthz must work while the upstream is
@@ -99,29 +101,48 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let tracker = Arc::new(Mutex::new(tracker));
-
     let listener = TcpListener::bind(("127.0.0.1", port))
         .map_err(|err| format!("cannot listen on 127.0.0.1:{port}: {err}"))?;
-    eprintln!("omlx-client: proxying http://127.0.0.1:{port} -> {}", config.base_url);
+    eprintln!(
+        "omlx-client: proxying http://127.0.0.1:{port} -> {} (max {} concurrent{})",
+        config.base_url,
+        config.limits.max_concurrent,
+        config
+            .limits
+            .max_requests_per_minute
+            .map_or(String::new(), |rpm| format!(", max {rpm} requests/min"))
+    );
 
     // One thread per connection: requests are long-lived streams, and the
-    // upstream half of each one blocks for the whole generation.
+    // upstream half of each one blocks for the whole generation. The rate
+    // limiter bounds how many of them touch the upstream at once.
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let config = Arc::clone(&config);
+        let limiter = Arc::clone(&limiter);
         let tracker = Arc::clone(&tracker);
-        std::thread::spawn(move || handle(stream, &config, &tracker));
+        std::thread::spawn(move || handle(stream, &config, &limiter, &tracker));
     }
     Ok(())
 }
 
-fn handle(mut client: TcpStream, config: &Config, tracker: &Mutex<sessions::Tracker>) {
-    if let Err(err) = route(&mut client, config, tracker) {
+fn handle(
+    mut client: TcpStream,
+    config: &Config,
+    limiter: &RateLimiter,
+    tracker: &Mutex<sessions::Tracker>,
+) {
+    if let Err(err) = route(&mut client, config, limiter, tracker) {
         eprintln!("omlx-client: {err}");
     }
 }
 
-fn route(client: &mut TcpStream, config: &Config, tracker: &Mutex<sessions::Tracker>) -> Result<(), String> {
+fn route(
+    client: &mut TcpStream,
+    config: &Config,
+    limiter: &RateLimiter,
+    tracker: &Mutex<sessions::Tracker>,
+) -> Result<(), String> {
     let mut reader = BufReader::new(
         client
             .try_clone()
@@ -152,6 +173,8 @@ fn route(client: &mut TcpStream, config: &Config, tracker: &Mutex<sessions::Trac
     };
 
     // Chat requests get session tracking; everything else forwards as-is.
+    // This is local work, done before the lease so the slot only covers the
+    // upstream exchange.
     let mut forwarded = body.clone();
     let mut watch: Option<ChatWatch> = None;
     if head.method == "POST" && bare_path == config.endpoint.joined(&config.paths.chat) {
@@ -184,6 +207,18 @@ fn route(client: &mut TcpStream, config: &Config, tracker: &Mutex<sessions::Trac
             }
         }
     }
+
+    // The lease spans the whole upstream exchange and drops when this frame
+    // ends: concurrency and RPM are enforced against the OMLX server, while
+    // a slow client reading its own body stays free. Blocking here is the
+    // point: a full proxy applies backpressure instead of shedding load.
+    let _lease = match acquire_lease(limiter) {
+        Ok(lease) => lease,
+        Err(err) => {
+            let _ = write_json(client, 503, &json!({"error": {"message": err}}));
+            return Err(err);
+        }
+    };
 
     let request = Request {
         method: &head.method,
@@ -264,6 +299,17 @@ fn patch_include_usage(mut value: Value) -> Vec<u8> {
     value.to_string().into_bytes()
 }
 
+/// Acquire a rate-limit lease for forwarding one request. Blocks while the
+/// limiter is at capacity (backpressure). `Err` only for a misconfigured
+/// (zero-limit) setup, which the proxy answers with 503 instead of hanging.
+fn acquire_lease(
+    limiter: &RateLimiter,
+) -> Result<jai_inference_rate_limiter_adapter::Slot, String> {
+    limiter
+        .acquire()
+        .map_err(|err| format!("rate limiter rejected the request: {err}"))
+}
+
 /// A client-side failure the proxy can still answer with a status code.
 type ClientError = (u16, String);
 
@@ -318,5 +364,33 @@ impl Write for FlushWriter<'_> {
 
     fn flush(&mut self) -> std::io::Result<()> {
         self.stream.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jai_inference_rate_limiter_adapter as adapter;
+
+    fn limiter(max_concurrent: usize) -> adapter::RateLimiter {
+        adapter::RateLimiter::new(
+            adapter::Config::builder()
+                .max_concurrent(max_concurrent)
+                .slot_ttl(std::time::Duration::from_secs(600))
+                .build(),
+        )
+    }
+
+    /// A misconfigured (zero-capacity) limiter must surface as an error the
+    /// proxy can answer with 503 — never a hang.
+    #[test]
+    fn zero_capacity_is_an_error_not_a_hang() {
+        assert!(acquire_lease(&limiter(0)).is_err());
+    }
+
+    /// With capacity, the lease is granted and held RAII.
+    #[test]
+    fn capacity_grants_the_lease() {
+        let _lease = acquire_lease(&limiter(1)).expect("capacity must admit");
     }
 }
