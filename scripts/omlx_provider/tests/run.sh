@@ -697,6 +697,80 @@ test_serve_reports_upstream_errors() {
     fi
 }
 
+test_serve_refuses_chunked_body_with_501() {
+    local code
+    code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' \
+        -H "Transfer-Encoding: chunked" -X POST \
+        "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" -d '{}')
+    if [ "$code" = "501" ]; then
+        pass "serve: chunked request bodies get 501"
+    else
+        fail "serve: chunked request bodies get 501" "got HTTP $code"
+    fi
+}
+
+test_serve_rejects_malformed_content_length_with_400() {
+    # curl rewrites a hand-set Content-Length, so speak the raw protocol.
+    local out
+    out=$(python3 - "$SERVE_PORT" "$PREFIX/chat/completions" <<'PYEOF'
+import socket, sys
+sock = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5)
+request = ("POST " + sys.argv[2] + " HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: abc\r\n\r\n{}").encode()
+sock.sendall(request)
+try:
+    data = sock.recv(4096)
+except socket.timeout:
+    data = b"<timeout>"
+print(data.decode("utf-8", "replace").split("\r\n")[0])
+PYEOF
+)
+    if echo "$out" | grep -q ' 400 '; then
+        pass "serve: malformed Content-Length gets 400"
+    else
+        fail "serve: malformed Content-Length gets 400" "status line: $out"
+    fi
+}
+
+test_serve_rejects_oversized_body_with_413() {
+    local code
+    code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -X POST \
+        "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
+        -H 'Content-Type: application/json' -H 'Content-Length: 70000000' -d '{}')
+    if [ "$code" = "413" ]; then
+        pass "serve: oversized body gets 413"
+    else
+        fail "serve: oversized body gets 413" "got HTTP $code"
+    fi
+}
+
+test_serve_rejects_port_zero() {
+    local out code pid
+    # Watchdog: if a regression ever makes --port 0 listen, the run must fail,
+    # not hang. Bash 3.2: no timeout(1) on macOS, so poll and kill.
+    env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
+        "$BIN" serve --port 0 >"$TMP/port0.out" 2>&1 &
+    pid=$!
+    local i=0
+    while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 60 ]; do
+        i=$((i + 1))
+        sleep 0.05
+done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+        fail "serve: rejects --port 0" "--port 0 started listening instead of failing"
+        return
+    fi
+    wait "$pid" 2>/dev/null
+    code=$?
+    out=$(cat "$TMP/port0.out")
+    if [ "$code" -ne 0 ] && echo "$out" | grep -q 'between 1 and 65535'; then
+        pass "serve: rejects --port 0"
+    else
+        fail "serve: rejects --port 0" "exit $code: $out"
+    fi
+}
+
 test_serve_proxy_suite() {
     # One proxy instance shared by the checks above, then stopped.
     test_serve_healthz_answers_locally
@@ -705,6 +779,10 @@ test_serve_proxy_suite() {
     test_serve_streams_chat_passthrough
     test_serve_json_chat_passthrough
     test_serve_reports_upstream_errors
+    test_serve_refuses_chunked_body_with_501
+    test_serve_rejects_malformed_content_length_with_400
+    test_serve_rejects_oversized_body_with_413
+    test_serve_rejects_port_zero
     stop_proxy
 }
 

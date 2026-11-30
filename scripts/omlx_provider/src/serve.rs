@@ -7,7 +7,8 @@
 //! answers locally, without touching the upstream.
 //!
 //! This is deliberately not a second `omlx serve`: the proxy exists to watch
-//! sessions. Phase 1 records per-session usage; later phases act on it.
+//! sessions. Per-session usage tracking and acting on it arrive with the
+//! detection work; this module provides the pipe they will flow through.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -46,7 +47,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 let value = args.get(index + 1).ok_or_else(|| "--port needs a value".to_string())?;
                 port = value
                     .parse::<u16>()
-                    .map_err(|_| format!("--port expects a number between 1 and 65535, got {value:?}"))?;
+                    .ok()
+                    .filter(|port| *port > 0)
+                    .ok_or_else(|| format!("--port expects a number between 1 and 65535, got {value:?}"))?;
                 index += 1;
             }
             "-h" | "--help" => {
