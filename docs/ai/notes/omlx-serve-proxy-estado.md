@@ -113,13 +113,27 @@ el `usage` bajo `/usage`, y el parser esperaba el objeto plano. Resultado:
 ningún turno no-streaming registraba métricas. Corregido en `bd97d4e`. El fake
 con forma OpenAI estándar no lo habría detectado jamás.
 
-### 5. Una review nativa quedó sin cerrar
+### 5. Una review nativa quedó sin cerrar (a propósito)
 
 Lineage `review-fdaeda70eac1b25b` (branch completo) está **aprobada y quemada**.
-Pero el lineage de T4 quedó en estado `escalated` / `native_stop_required`
-(causa `unknown_causality` sobre un finding, sin continuación ofrecida). Es un
-defecto de autoridad del provider local, no del código: ese slice tiene 57 unit
-+ 65 integración verdes. Queda documentado, sin resolver.
+
+El lineage de T4 — commit `dddee8d`, umbrales + `Thresholds` + doctor + docs,
+7 archivos, 418 líneas — quedó como `review-b5d72d7ca6907724` en estado
+`escalated`. Las tres lentes corrieron completas; el coordinador se plantó
+porque la causa del finding **R2-001** es `unknown_causality`: no pudo
+determinar si lo causó el cambio o ya existía en el base, y sin eso no puede
+clasificarlo como bloqueante ni como follow-up.
+
+R2-001 era una observación de legibilidad: el closure de `upstream.read_body`
+agrupa forwarding de chunks, decodificación SSE y buffer de fallback en un solo
+bloque anidado.
+
+**Decisión: dejarlo documentado, no recuperado.** El provider sí ofrece hoy una
+ruta `review.recover` con `disposition=escalated`, pero es una operación
+destructiva y se eligió no ejecutarla. No bloquea nada: el branch completo
+(review-fdaeda70eac1b25b) ya cubrió los mismos archivos y se aprobó, con un
+refuter que desestimó tres hallazgos graves. Es un cabo de **contabilidad de
+autoridad**, no de calidad del código.
 
 ### 6. Hallazgos de review anotados (no bloqueantes)
 
