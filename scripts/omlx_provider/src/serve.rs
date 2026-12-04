@@ -15,6 +15,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 
@@ -27,12 +28,14 @@ use crate::sse;
 use jai_inference_rate_limiter_adapter::RateLimiter;
 
 const USAGE: &str = "\
-usage: omlx-client serve [--port N] [--sessions-log PATH]
+usage: omlx-client serve [--port N] [--sessions-log PATH] [--request-log PATH]
 
     --port <N>              port to listen on (default: 8080, config serve.port);
                             1-65535, not 0
     --sessions-log <PATH>   append one JSON line per chat turn to this file
                             (default: config serve.sessions_log)
+    --request-log <PATH>    append one JSON line per chat request to this file
+                            (default: config serve.request_log)
     -h, --help
 
 Sits between an OpenAI-compatible client and the OMLX server: every
@@ -64,6 +67,7 @@ struct ChatWatch {
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut port: Option<u16> = None;
     let mut sessions_log: Option<String> = None;
+    let mut request_log: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
@@ -84,6 +88,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 sessions_log = Some(value.clone());
                 index += 1;
             }
+            "--request-log" => {
+                let value = args.get(index + 1).ok_or_else(|| "--request-log needs a value".to_string())?;
+                request_log = Some(value.clone());
+                index += 1;
+            }
             "-h" | "--help" => {
                 print!("{USAGE}");
                 std::process::exit(0);
@@ -97,6 +106,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // Config values are the defaults; explicit CLI flags win over both.
     let port = port.unwrap_or(config.serve.port);
     let sessions_log = sessions_log.or_else(|| config.serve.sessions_log.clone());
+    let request_log = request_log.or_else(|| config.serve.request_log.clone());
     let limiter = Arc::new(RateLimiter::new(config.limits.adapter_config()));
     let thresholds = sessions::Thresholds {
         baseline_window: config.serve.baseline_turns,
@@ -104,6 +114,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         degrade_ratio: config.serve.degrade_ratio,
     };
     let mut tracker = sessions::Tracker::with_thresholds(sessions_log.as_deref(), thresholds)?;;
+    if let Some(path) = request_log.as_deref() {
+        tracker.set_request_log(path)?;
+    }
     // Context windows come from the catalog, best effort: the proxy starts
     // before models load too, and /healthz must work while the upstream is
     // down. Sessions without a lens simply report no context pressure.
@@ -350,11 +363,19 @@ fn route(
     let mut decoder = sse::Decoder::new();
     let mut buffered: Vec<u8> = Vec::new();
     let mut usage: Option<Value> = None;
+    // First-byte latency for the request log: measured here because the
+    // server-reported ttft is not a proxy measurement. Streaming only; the
+    // row reports null for non-streaming requests.
+    let started = Instant::now();
+    let mut first_byte_ms: Option<f64> = None;
     let is_sse = content_type.contains("text/event-stream");
     upstream
         .read_body(&mut |chunk| {
             writer.write_all(chunk)?;
             writer.flush()?;
+            if first_byte_ms.is_none() {
+                first_byte_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+            }
             if watch.is_some() {
                 if is_sse {
                     for event in decoder.push(chunk) {
@@ -392,7 +413,11 @@ fn route(
                     state.compacted_len = Some(compacted_len);
                 }
             }
-            tracker.record(&watch.session, &watch.model, usage, watch.stream);
+            tracker.record(&watch.session, &watch.model, usage.clone(), watch.stream);
+            // The request-log row carries the verdict at record time, so it
+            // goes right after the record, on the same state.
+            let ttft_ms = if watch.stream { first_byte_ms } else { None };
+            tracker.write_request_row(&watch.session, &watch.model, usage.as_ref(), watch.stream, ttft_ms);
         }
     }
     Ok(())

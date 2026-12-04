@@ -26,7 +26,7 @@ omlx — lightweight client for a local OMLX server
 
 usage:
     omlx-client chat [--model ID] [--system TEXT] [--no-stream] [--json] <prompt...>
-    omlx-client serve [--port N]
+    omlx-client serve [--port N] [--sessions-log PATH] [--request-log PATH]
     omlx-client models [--status] [--json]
     omlx-client stats [--json] [--usage]
     omlx-client config [--json] [--show-key]

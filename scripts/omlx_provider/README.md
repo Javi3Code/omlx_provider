@@ -51,7 +51,7 @@ install is present. It is idempotent.
 | Command | What it does |
 | --- | --- |
 | `omlx-client chat [flags] <prompt...>` | one prompt, streamed by default |
-| `omlx-client serve [--port N] [--sessions-log PATH]` | session-aware proxy with degradation detection |
+| `omlx-client serve [--port N] [--sessions-log PATH] [--request-log PATH]` | session-aware proxy with degradation detection |
 | `omlx-client models [--status] [--json]` | what the server is serving |
 | `omlx-client stats [--json] [--usage]` | the server's own counters |
 | `omlx-client config [--json] [--show-key]` | which layer supplied each setting |
@@ -112,6 +112,7 @@ curl http://127.0.0.1:8080/sessions  # every session the proxy has seen
 | --- | --- |
 | `--port <N>` | port to listen on (default: 8080, config `serve.port`) |
 | `--sessions-log <PATH>` | one JSON line per chat turn (default: config `serve.sessions_log`) |
+| `--request-log <PATH>` | one JSON line per chat request (default: config `serve.request_log`) |
 
 CLI flags beat the config; the config beats the defaults. Streaming answers
 pass through byte for byte. The proxy's own endpoints are `/healthz` and
@@ -133,6 +134,7 @@ verdict to act on, not an error: the proxy keeps forwarding either way.
   "serve": {
     "port": 8080,
     "sessions_log": "/Users/you/omlx-sessions.jsonl",
+    "request_log": "/Users/you/omlx-requests.jsonl",
     "degrade_ratio": 0.6,
     "baseline_turns": 5,
     "degrade_min_turns": 4,
@@ -163,8 +165,18 @@ to the proxy port — `OMLX_BASE_URL=http://127.0.0.1:8080/v1` or the config
 file's `base_url` — and run the sync; `integrations/pi/README.md` has the
 details.
 
-Known limitations: JSONL log write failures are silent, and non-streaming
-responses over 1 MiB report no usage (streaming is unaffected).
+**Per-request usage log.** With `--request-log` (or config `serve.request_log`),
+every chat request appends one JSON line with exactly these keys: `ts`
+(RFC3339, local), `model`, `session` (the session key from `--sessions-log`),
+`stream` (bool), `prompt_tokens`, `completion_tokens`, `reasoning_tokens`,
+`cached_tokens`, `generation_tps`, `ttft_ms` (measured first-byte latency,
+streaming requests only), `degraded` (bool verdict at record time). Unknown
+values are `null`. A failed append never fails the request: the problem is
+reported once on stderr and the proxy keeps serving.
+
+Known limitations: session JSONL log write failures are silent (request-log
+failures are reported once on stderr), and non-streaming responses over 1 MiB
+report no usage (streaming is unaffected).
 
 ### models
 

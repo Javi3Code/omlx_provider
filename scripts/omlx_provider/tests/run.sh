@@ -599,10 +599,11 @@ test_setup_rejects_unknown_model() {
 # ---------------------------------------------------------------- serve ---
 
 start_proxy() {
-    # $1 = optional --sessions-log path. Forwards to the fake upstream.
+    # $1 = optional --sessions-log path, $2 = optional --request-log path.
+    # Forwards to the fake upstream.
     SERVE_PORT=$(free_port)
     env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
-        "$BIN" serve --port "$SERVE_PORT" ${1:+--sessions-log "$1"} \
+        "$BIN" serve --port "$SERVE_PORT" ${1:+--sessions-log "$1"} ${2:+--request-log "$2"} \
         >"$TMP/serve.out" 2>"$TMP/serve.err" &
     SERVE_PID=$!
     local i=0
@@ -823,6 +824,61 @@ print("ok" if [line["turn"] for line in lines] == [1, 2] and all(line["session"]
             "log: $(cat "$TMP/sessions.jsonl" 2>/dev/null)"
     fi
     stop_proxy
+}
+
+test_serve_request_log_rows() {
+    if ! start_proxy "$TMP/reqlog-sessions.jsonl" "$TMP/request.log"; then
+        fail "serve: --request-log appends one row per chat request" \
+            "proxy did not come up: $(cat "$TMP/serve.err")"
+        return
+    fi
+    # One streaming and one non-streaming chat request, one row each.
+    curl -s -o /dev/null -m 10 -X POST "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"fake-small","messages":[{"role":"user","content":"stream one"}],"stream":true}'
+    curl -s -o /dev/null -m 10 -X POST "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"fake-small","messages":[{"role":"user","content":"plain one"}]}'
+    sleep 0.5
+    stop_proxy
+
+    if [ -s "$TMP/request.log" ] && python3 - "$TMP/request.log" <<'PYEOF' 2>"$TMP/reqlog.err"
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    rows = [json.loads(line) for line in handle if line.strip()]
+assert len(rows) == 2, rows
+keys = {"ts", "model", "session", "stream", "prompt_tokens", "completion_tokens",
+        "reasoning_tokens", "cached_tokens", "generation_tps", "ttft_ms", "degraded"}
+for row in rows:
+    assert set(row.keys()) == keys, row
+    assert row["model"] == "fake-small", row
+    assert isinstance(row["session"], str) and row["session"], row
+    assert row["prompt_tokens"] > 0, row
+    assert row["completion_tokens"] > 0, row
+    assert isinstance(row["stream"], bool), row
+    assert isinstance(row["degraded"], bool), row
+    ts = row["ts"]
+    assert len(ts) == 25 and ts[10] == "T" and ts[19] in "+-" and ts[22] == ":", ts
+streamed = [row for row in rows if row["stream"]]
+plain = [row for row in rows if not row["stream"]]
+assert len(streamed) == 1 and len(plain) == 1, rows
+assert isinstance(streamed[0]["ttft_ms"], (int, float)), streamed[0]
+assert plain[0]["ttft_ms"] is None, plain[0]
+PYEOF
+    then
+        pass "serve: --request-log appends one row per chat request"
+    else
+        fail "serve: --request-log appends one row per chat request" \
+            "$(cat "$TMP/reqlog.err" 2>/dev/null) log: $(cat "$TMP/request.log" 2>/dev/null)"
+    fi
+
+    if [ -s "$TMP/reqlog-sessions.jsonl" ] &&
+        [ "$(wc -l <"$TMP/reqlog-sessions.jsonl" | tr -d ' ')" = "2" ]; then
+        pass "serve: request log and session log coexist"
+    else
+        fail "serve: request log and session log coexist" \
+            "session log: $(cat "$TMP/reqlog-sessions.jsonl" 2>/dev/null)"
+    fi
 }
 
 test_serve_reads_port_and_log_from_config() {
@@ -1060,6 +1116,7 @@ test_serve_proxy_suite() {
     test_serve_rejects_port_zero
     stop_proxy
     test_serve_tracks_sessions_and_logs_jsonl
+    test_serve_request_log_rows
     test_serve_reads_port_and_log_from_config
     test_doctor_checks_the_serve_proxy
 

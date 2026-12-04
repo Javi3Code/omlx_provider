@@ -250,6 +250,10 @@ pub struct Tracker {
     sessions: HashMap<String, SessionState>,
     lens: HashMap<String, f64>,
     log: Option<File>,
+    /// Per-request usage JSONL (the S3 schema), optional.
+    request_log: Option<File>,
+    /// A failed request-log append is reported to stderr once per process.
+    request_log_warned: bool,
     thresholds: Thresholds,
 }
 
@@ -269,7 +273,22 @@ impl Tracker {
             ),
             None => None,
         };
-        Ok(Tracker { sessions: HashMap::new(), lens: HashMap::new(), log, thresholds })
+        Ok(Tracker { sessions: HashMap::new(), lens: HashMap::new(), log, request_log: None, request_log_warned: false, thresholds })
+    }
+
+    /// Point the per-request usage log at `path`, creating it if needed.
+    /// Fails only here at startup: a bad path is a configuration error the
+    /// operator should see, unlike a failed append mid-flight (see
+    /// [`Tracker::write_request_row`]).
+    pub fn set_request_log(&mut self, path: &str) -> Result<(), String> {
+        self.request_log = Some(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .map_err(|err| format!("cannot open the request log {path}: {err}"))?,
+        );
+        Ok(())
     }
 
     pub fn max_model_len(&self, model: &str) -> Option<f64> {
@@ -340,6 +359,27 @@ impl Tracker {
         self.sessions.get(key)
     }
 
+    /// Append one S3-schema row to the per-request usage log. Call it right
+    /// after [`Tracker::record`] for the same turn, so `degraded` is the
+    /// verdict at record time. A failed append never fails the request: the
+    /// problem goes to stderr once per process and serving continues.
+    pub fn write_request_row(
+        &mut self,
+        session: &str,
+        model: &str,
+        usage: Option<&Usage>,
+        stream: bool,
+        ttft_ms: Option<f64>,
+    ) {
+        let Some(log) = self.request_log.as_mut() else { return };
+        let degraded = self.sessions.get(session).map(SessionState::is_degraded).unwrap_or(false);
+        let row = request_row(&rfc3339_local_now(), model, session, stream, usage, ttft_ms, degraded);
+        if writeln!(log, "{row}").is_err() && !self.request_log_warned {
+            self.request_log_warned = true;
+            eprintln!("omlx-client: cannot append to the request log; continuing without it");
+        }
+    }
+
     /// Mutable access to one session's state.
     pub fn session_mut(&mut self, key: &str) -> Option<&mut SessionState> {
         self.sessions.get_mut(key)
@@ -368,6 +408,79 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_secs())
         .unwrap_or(0)
+}
+
+/// One JSONL row of the per-request usage log: the S3 schema, exactly these
+/// keys, in this shape. Unknown values are `null`; the keys never change.
+pub fn request_row(
+    ts: &str,
+    model: &str,
+    session: &str,
+    stream: bool,
+    usage: Option<&Usage>,
+    ttft_ms: Option<f64>,
+    degraded: bool,
+) -> Value {
+    let number = |value: Option<f64>| value.map(Value::from).unwrap_or(Value::Null);
+    json!({
+        "ts": ts,
+        "model": model,
+        "session": session,
+        "stream": stream,
+        "prompt_tokens": number(usage.and_then(|usage| usage.prompt_tokens)),
+        "completion_tokens": number(usage.and_then(|usage| usage.completion_tokens)),
+        "reasoning_tokens": number(usage.and_then(|usage| usage.reasoning_tokens)),
+        "cached_tokens": number(usage.and_then(|usage| usage.cached_tokens)),
+        "generation_tps": number(usage.and_then(|usage| usage.tps)),
+        "ttft_ms": number(ttft_ms),
+        "degraded": degraded,
+    })
+}
+
+/// RFC3339 timestamp in the machine's local time zone. `date` is the only
+/// portable source of the local UTC offset without a time dependency; when it
+/// is unavailable the fallback is UTC, which is still valid RFC3339.
+pub fn rfc3339_local_now() -> String {
+    let local = std::process::Command::new("date")
+        .args(["+%Y-%m-%dT%H:%M:%S%z"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|text| {
+            // `2026-12-04T22:43:00-0300`: the date, T, the time, and ±HHMM.
+            text.len() == 24
+                && text.as_bytes()[10] == b'T'
+                && (text.as_bytes()[19] == b'+' || text.as_bytes()[19] == b'-')
+                && text.as_bytes()[20..].iter().all(|byte| byte.is_ascii_digit())
+        });
+    match local {
+        // RFC3339 wants the offset colon-separated: ±HHMM -> ±HH:MM.
+        Some(text) => format!("{}{}:{}", &text[..19], &text[19..22], &text[22..]),
+        None => utc_rfc3339(now()),
+    }
+}
+
+/// RFC3339 in UTC from Unix seconds: the fallback when `date` is unavailable.
+fn utc_rfc3339(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rest = secs % 86_400;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        (rest % 3600) / 60,
+        rest % 60
+    )
 }
 
 fn median(values: &mut Vec<f64>) -> Option<f64> {
@@ -546,6 +659,108 @@ mod tests {
         assert_eq!(second.get("turn"), Some(&json!(2)));
         assert_eq!(second.get("session"), Some(&json!("k1")));
         assert!(second.get("ts").is_some());
+    }
+
+    #[test]
+    fn request_row_uses_the_exact_s3_schema() {
+        let usage = Usage {
+            prompt_tokens: Some(14.0),
+            completion_tokens: Some(8.0),
+            reasoning_tokens: Some(3.0),
+            cached_tokens: Some(12.0),
+            tps: Some(149.32),
+            ..Usage::default()
+        };
+        let row = request_row("2026-12-04T22:43:00-03:00", "fake-small", "abcd1234", true, Some(&usage), Some(12.5), false);
+        let mut keys: Vec<String> = row.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        let mut expected = vec![
+            "cached_tokens",
+            "completion_tokens",
+            "degraded",
+            "generation_tps",
+            "model",
+            "prompt_tokens",
+            "reasoning_tokens",
+            "session",
+            "stream",
+            "ts",
+            "ttft_ms",
+        ];
+        expected.sort();
+        assert_eq!(keys, expected, "{row}");
+        assert_eq!(row.get("ts"), Some(&json!("2026-12-04T22:43:00-03:00")));
+        assert_eq!(row.get("model"), Some(&json!("fake-small")));
+        assert_eq!(row.get("session"), Some(&json!("abcd1234")));
+        assert_eq!(row.get("stream"), Some(&json!(true)));
+        assert_eq!(row.get("prompt_tokens"), Some(&json!(14.0)));
+        assert_eq!(row.get("completion_tokens"), Some(&json!(8.0)));
+        assert_eq!(row.get("reasoning_tokens"), Some(&json!(3.0)));
+        assert_eq!(row.get("cached_tokens"), Some(&json!(12.0)));
+        assert_eq!(row.get("generation_tps"), Some(&json!(149.32)));
+        assert_eq!(row.get("ttft_ms"), Some(&json!(12.5)));
+        assert_eq!(row.get("degraded"), Some(&json!(false)));
+    }
+
+    #[test]
+    fn request_row_serializes_unknown_values_as_null() {
+        let row = request_row("ts", "m", "s", false, None, None, true);
+        for key in [
+            "prompt_tokens",
+            "completion_tokens",
+            "reasoning_tokens",
+            "cached_tokens",
+            "generation_tps",
+            "ttft_ms",
+        ] {
+            assert_eq!(row.get(key), Some(&Value::Null), "{key} in {row}");
+        }
+        assert_eq!(row.get("stream"), Some(&json!(false)));
+        assert_eq!(row.get("degraded"), Some(&json!(true)));
+        let keys: Vec<String> = row.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys.len(), 11, "{keys:?}");
+    }
+
+    #[test]
+    fn request_log_gets_one_row_per_call() {
+        let path = std::env::temp_dir().join(format!("omlx-request-log-test-{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut tracker = Tracker::new(None).unwrap();
+        tracker.set_request_log(path.to_str().unwrap()).unwrap();
+        tracker.record("k1", "fake-small", Some(usage_with_tps(10.0)), true);
+        tracker.write_request_row("k1", "fake-small", Some(&usage_with_tps(10.0)), true, Some(1.5));
+        tracker.write_request_row("k1", "fake-small", None, false, None);
+        drop(tracker);
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let rows: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].get("ttft_ms"), Some(&json!(1.5)));
+        assert_eq!(rows[0].get("stream"), Some(&json!(true)));
+        assert_eq!(rows[1].get("ttft_ms"), Some(&Value::Null));
+        assert_eq!(rows[1].get("stream"), Some(&json!(false)));
+        assert_eq!(rows[1].get("prompt_tokens"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn request_log_open_failure_is_an_error_not_a_panic() {
+        let mut tracker = Tracker::new(None).unwrap();
+        let missing = std::env::temp_dir().join("omlx-missing-dir-request-log").join("request.jsonl");
+        assert!(tracker.set_request_log(missing.to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn rfc3339_local_now_is_rfc3339() {
+        let ts = rfc3339_local_now();
+        let bytes = ts.as_bytes();
+        assert_eq!(ts.len(), 25, "{ts}");
+        assert!(bytes[..4].iter().all(|b| b.is_ascii_digit()), "{ts}");
+        assert_eq!(bytes[4], b'-');
+        assert_eq!(bytes[7], b'-');
+        assert_eq!(bytes[10], b'T');
+        assert!(bytes[19] == b'+' || bytes[19] == b'-', "{ts}");
+        assert_eq!(bytes[22], b':');
     }
 
     #[test]

@@ -212,6 +212,8 @@ pub struct ServeConfig {
     pub port: u16,
     /// Optional path for the per-turn JSONL session log.
     pub sessions_log: Option<String>,
+    /// Optional path for the per-request JSONL usage log.
+    pub request_log: Option<String>,
     /// Current speed under this fraction of the baseline flags degradation.
     pub degrade_ratio: f64,
     /// How many of a session's first turns define its baseline.
@@ -227,6 +229,7 @@ impl Default for ServeConfig {
         Self {
             port: 8080,
             sessions_log: None,
+            request_log: None,
             degrade_ratio: 0.6,
             baseline_turns: 5,
             degrade_min_turns: 4,
@@ -252,6 +255,12 @@ fn decide_serve(env: Option<&Value>, file: Option<&Value>) -> ServeConfig {
             let path = path.trim();
             if !path.is_empty() {
                 serve.sessions_log = Some(path.to_string());
+            }
+        }
+        if let Some(path) = value.get("request_log").and_then(Value::as_str) {
+            let path = path.trim();
+            if !path.is_empty() {
+                serve.request_log = Some(path.to_string());
             }
         }
         if let Some(ratio) = value.get("degrade_ratio").and_then(Value::as_f64) {
@@ -773,6 +782,20 @@ mod tests {
     fn serve_blank_sessions_log_stays_unset() {
         let file = json!({"serve": {"sessions_log": "   "}});
         assert_eq!(decide_serve(None, Some(&file)).sessions_log, None);
+    }
+
+    #[test]
+    fn serve_request_log_layers_like_sessions_log() {
+        assert_eq!(decide_serve(None, None).request_log, None);
+        let file = json!({"serve": {"request_log": "/tmp/omlx-requests.jsonl"}});
+        assert_eq!(decide_serve(None, Some(&file)).request_log.as_deref(), Some("/tmp/omlx-requests.jsonl"));
+        let env = json!({"serve": {"request_log": "/tmp/env-requests.jsonl"}});
+        assert_eq!(
+            decide_serve(Some(&env), Some(&file)).request_log.as_deref(),
+            Some("/tmp/env-requests.jsonl")
+        );
+        let blank = json!({"serve": {"request_log": "   "}});
+        assert_eq!(decide_serve(None, Some(&blank)).request_log, None);
     }
 
     #[test]
