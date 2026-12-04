@@ -186,8 +186,7 @@ Reads `/admin/api/stats`, and `/admin/api/usage` with `--usage`.
 | `--model <ID>` | restrict the usage summary to one model — implies `--usage` |
 | `--json` | `{"stats": …, "usage": …}` |
 
-Anything outside that range list is rejected before the request. The admin
-endpoints live at the server root, need OMLX 0.8+ and a key with admin rights.
+Usage details (prompt_tokens, completion_tokens, etc.) ride `--usage` — the client always sends `include_details=true` to the server. The server only supports fixed ranges (today, yesterday, 7d, 30d, 90d, month); arbitrary windows via `--since`/`--until` are not available. Anything outside that range list is rejected before the request. The admin endpoints live at the server root, need OMLX 0.8+ and a key with admin rights.
 
 ### config
 

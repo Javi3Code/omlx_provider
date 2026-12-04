@@ -79,7 +79,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     let config = config::resolve()?;
     let stats = fetch(&config, ADMIN_STATS_PATH)?;
-    let usage_path = usage_query(range.as_deref(), model.as_deref());
+    let usage_path = usage_query(with_usage, range.as_deref(), model.as_deref());
     let usage = if with_usage {
         Some(fetch(&config, &usage_path)?)
     } else {
@@ -100,20 +100,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Build the usage path with only the parameters that were asked for.
-fn usage_query(range: Option<&str>, model: Option<&str>) -> String {
-    let mut query: Vec<String> = Vec::new();
+/// Build the usage path with include_details=true when usage is requested.
+/// The server returns detail fields (prompt_tokens, completion_tokens, etc.) inside the same JSON.
+fn usage_query(with_usage: bool, range: Option<&str>, model: Option<&str>) -> String {
+    if !with_usage {
+        return ADMIN_USAGE_PATH.to_string();
+    }
+    let mut query: Vec<String> = vec!["include_details=true".to_string()];
     if let Some(range) = range {
         query.push(format!("range={range}"));
     }
     if let Some(model) = model {
         query.push(format!("model={model}"));
     }
-    if query.is_empty() {
-        ADMIN_USAGE_PATH.to_string()
-    } else {
-        format!("{ADMIN_USAGE_PATH}?{}", query.join("&"))
-    }
+    format!("{ADMIN_USAGE_PATH}?{}", query.join("&"))
 }
 
 fn fetch(config: &config::Config, path: &str) -> Result<Value, String> {
@@ -226,13 +226,28 @@ mod tests {
 
     #[test]
     fn builds_the_usage_query_from_what_was_asked() {
-        assert_eq!(usage_query(None, None), "/admin/api/usage");
-        assert_eq!(usage_query(Some("7d"), None), "/admin/api/usage?range=7d");
+        // no usage requested: plain path, no query params
+        assert_eq!(usage_query(false, None, None), "/admin/api/usage");
+        // usage requested, no range/model: include_details only
         assert_eq!(
-            usage_query(Some("month"), Some("m-1")),
-            "/admin/api/usage?range=month&model=m-1"
+            usage_query(true, None, None),
+            "/admin/api/usage?include_details=true"
         );
-        assert_eq!(usage_query(None, Some("m-1")), "/admin/api/usage?model=m-1");
+        // --range only → include_details=true
+        assert_eq!(
+            usage_query(true, Some("7d"), None),
+            "/admin/api/usage?include_details=true&range=7d"
+        );
+        // range + model → include_details=true
+        assert_eq!(
+            usage_query(true, Some("month"), Some("m-1")),
+            "/admin/api/usage?include_details=true&range=month&model=m-1"
+        );
+        // model only → include_details=true
+        assert_eq!(
+            usage_query(true, None, Some("m-1")),
+            "/admin/api/usage?include_details=true&model=m-1"
+        );
     }
 
     #[test]
