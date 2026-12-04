@@ -471,30 +471,63 @@ assert "config" in names and "server" in names and "pi" in names, names' 2>"$TMP
     fi
 }
 
-test_models_status_adds_loaded_and_size() {
-    local out code
-    out=$(cli models --status 2>&1)
-    code=$?
-    if [ "$code" -ne 0 ]; then
-        fail "models --status: adds loaded state and size" "exit $code: $out"
-    elif printf '%s' "$out" | grep -q 'LOADED' && printf '%s' "$out" | grep -q 'yes' \
-        && printf '%s' "$out" | grep -q '2.0 GB'; then
-        pass "models --status: adds loaded state and size"
+test_models_status_json_object() {
+    local out
+    out=$(cli models --status --json 2>"$TMP/err")
+    if printf '%s' "$out" | python3 -c 'import json,sys
+data = json.load(sys.stdin)
+assert data["device"]["chip_name"] == "M5", data["device"]
+assert data["model_count"] == 2, data
+assert data["loaded_count"] == 1, data
+assert isinstance(data["final_ceiling"], (int, float)), data
+assert isinstance(data["current_model_memory"], (int, float)), data
+by_id = {m["id"]: m for m in data["models"]}
+assert by_id["fake-small"]["loaded"] is True, by_id["fake-small"]
+assert by_id["fake-small"]["pinned"] is True, by_id["fake-small"]
+assert by_id["fake-vision"]["loaded"] is False, by_id["fake-vision"]
+s7 = {"id", "loaded", "is_loading", "pinned", "estimated_size",
+      "resident_estimated_size", "actual_size"}
+for model in data["models"]:
+    assert set(model) <= s7 and "id" in model, model
+' 2>"$TMP/status.err"; then
+        pass "models --status --json: one object with device, counts and S7 model rows"
     else
-        fail "models --status: adds loaded state and size" "$out"
+        fail "models --status --json: one object with device, counts and S7 model rows" "$(cat "$TMP/status.err") :: $out"
     fi
 }
 
-test_models_status_json_merges() {
-    if cli models --status --json 2>/dev/null | python3 -c 'import json,sys
-data = json.load(sys.stdin)
-by_id = {m["id"]: m for m in data}
-assert by_id["fake-small"]["loaded"] is True, by_id["fake-small"]
-assert by_id["fake-small"]["actual_size"] == 2147483648, by_id["fake-small"]
-assert by_id["fake-vision"]["loaded"] is False, by_id["fake-vision"]' 2>"$TMP/err"; then
-        pass "models --status --json: merges both payloads"
+test_models_status_human_lines() {
+    local out
+    out=$(cli models --status 2>"$TMP/err")
+    if printf '%s' "$out" | grep -q 'fake-small' && printf '%s' "$out" | grep -q '2.0 GB / 2.1 GB resident · pinned' \
+        && printf '%s' "$out" | grep -q 'fake-vision' \
+        && printf '%s' "$out" | grep -q 'M5 Max · 128 GB · 40 GPU cores' \
+        && printf '%s' "$out" | grep -q 'resident 74.4 GB of ceiling 121.7 GB'; then
+        pass "models --status: one line per model, device line and memory line"
     else
-        fail "models --status --json: merges both payloads" "$(cat "$TMP/err")"
+        fail "models --status: one line per model, device line and memory line" "$out $(cat "$TMP/err")"
+    fi
+}
+
+test_models_status_old_server_hint() {
+    local port old_pid err code i=0
+    port=$(free_port)
+    env OMLX_FAKE_API_KEY="testkey" OMLX_FAKE_NO_STATUS=1 \
+        python3 "$FAKE" "$port" >"$TMP/old-fake.out" 2>&1 &
+    old_pid=$!
+    while [ "$i" -lt 200 ]; do
+        curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/" && break
+        i=$((i + 1))
+        sleep 0.05
+    done
+    err=$(env OMLX_BASE_URL="http://127.0.0.1:$port/v1" OMLX_API_KEY="testkey" "$BIN" models --status 2>&1 >/dev/null)
+    code=$?
+    kill "$old_pid" 2>/dev/null
+    if [ "$code" -ne 0 ] && printf '%s' "$err" | grep -q '404' \
+        && printf '%s' "$err" | grep -q '0.8+' && printf '%s' "$err" | grep -q 'admin'; then
+        pass "models --status: an older server (404) fails with the admin-endpoint hint"
+    else
+        fail "models --status: an older server (404) fails with the admin-endpoint hint" "exit $code: $err"
     fi
 }
 
@@ -1440,8 +1473,9 @@ test_stats_rejects_unknown_range
 test_stats_model_filter
 test_stats_json_includes_usage
 test_stats_unknown_flag
-test_models_status_adds_loaded_and_size
-test_models_status_json_merges
+test_models_status_json_object
+test_models_status_human_lines
+test_models_status_old_server_hint
 test_doctor_reports_healthy
 test_doctor_fails_when_server_is_down
 test_doctor_json_is_machine_readable

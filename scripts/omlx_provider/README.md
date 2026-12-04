@@ -52,7 +52,7 @@ install is present. It is idempotent.
 | --- | --- |
 | `omlx-client chat [flags] <prompt...>` | one prompt, streamed by default |
 | `omlx-client serve [--port N] [--sessions-log PATH] [--request-log PATH]` | session-aware proxy with degradation detection |
-| `omlx-client models [--status] [--json]` | what the server is serving |
+| `omlx-client models [--status] [--json]` | what the server is serving; `--status` adds read-only residency and device status |
 | `omlx-client stats [--json] [--usage]` | the server's own counters |
 | `omlx-client config [--json] [--show-key]` | which layer supplied each setting |
 | `omlx-client setup [--model ID] [--yes] [--dry-run]` | set the default model in the config |
@@ -182,10 +182,16 @@ report no usage (streaming is unaffected).
 
 | Flag | Meaning |
 | --- | --- |
-| `--status` | add `LOADED` state and real size, from `/models/status` under the API prefix |
-| `--json` | JSON array; with `--status` the two payloads are merged per model |
+| `--status` | read-only residency and device status: `GET /models/status` under the API prefix plus `GET /admin/api/device-info` at the server root |
+| `--json` | JSON array; with `--status` one merged object: `device`, `model_count`, `loaded_count`, `final_ceiling`, `current_model_memory`, and `models` (per model, S7 keys only: `id`, `loaded`, `is_loading`, `pinned`, `estimated_size`, `resident_estimated_size`, `actual_size`) |
 
-The table shows `ID`, `TYPE` (`model_type`), `CONTEXT` (`max_model_len`).
+The table shows `ID`, `TYPE` (`model_type`), `CONTEXT` (`max_model_len`). Without
+`--status`, `models` behaves exactly as before.
+
+`models --status` is tokenmonitor's "Models alive" source: strictly read-only —
+load, unload and pin stay `omlx`'s job, there is no second control surface here.
+An older server without these endpoints (404) fails with a hint: it needs a
+recent OMLX (0.8+) and a key with admin rights.
 
 ### stats
 

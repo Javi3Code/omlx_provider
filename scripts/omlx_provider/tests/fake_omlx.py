@@ -24,6 +24,9 @@ AUTH_LOG = os.environ.get("OMLX_FAKE_AUTH_LOG", "")
 ALLOW_ANON = os.environ.get("OMLX_FAKE_ALLOW_ANON") == "1"
 # OMLX_FAKE_MODELS_MODE=empty reports no models, like a server with nothing loaded.
 EMPTY_MODELS = os.environ.get("OMLX_FAKE_MODELS_MODE") == "empty"
+# OMLX_FAKE_NO_STATUS=1 hides the residency/device routes, like a server older
+# than OMLX 0.8: /models/status and /admin/api/device-info answer 404.
+NO_STATUS = os.environ.get("OMLX_FAKE_NO_STATUS") == "1"
 # Records the last request body so tests can assert what the client actually sent.
 BODY_LOG = os.environ.get("OMLX_FAKE_BODY_LOG", "")
 
@@ -165,21 +168,69 @@ class Handler(BaseHTTPRequestHandler):
         "dropped_requests": 0,
     }
 
+    # Real /v1/models/status shape: counters, memory ceiling, and per-model
+    # rows with extra keys the client must drop when selecting the S7 set.
+    # One loaded pinned model, one not-loaded model.
     MODELS_STATUS = {
         "model_count": 2,
         "loaded_count": 1,
+        "final_ceiling": 130642149376,
+        "current_model_memory": 79890890342,
         "models": [
-            {"id": "fake-small", "loaded": True, "actual_size": 2147483648, "pinned": False},
-            {"id": "fake-vision", "loaded": False, "actual_size": 4294967296, "pinned": False},
+            {
+                "id": "fake-small",
+                "loaded": True,
+                "is_loading": False,
+                "pinned": True,
+                "estimated_size": 2147483648,
+                "resident_estimated_size": 2204913664,
+                "actual_size": 2147483648,
+                "model_type": "llm",
+                "max_model_len": 8192,
+                "owned_by": "omlx",
+            },
+            {
+                "id": "fake-vision",
+                "loaded": False,
+                "is_loading": False,
+                "pinned": False,
+                "estimated_size": 4294967296,
+                "resident_estimated_size": 0,
+                "actual_size": 0,
+                "model_type": "vlm",
+                "max_model_len": 32768,
+                "owned_by": "omlx",
+            },
         ],
     }
+    # /admin/api/device-info lives at the server root, like the other admin endpoints.
+    DEVICE_INFO = {
+        "chip_name": "M5",
+        "chip_variant": "Max",
+        "memory_gb": 128,
+        "gpu_cores": 40,
+        "metal_performance": 1.0,
+    }
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == API_PREFIX + "/models/status":
+            if NO_STATUS:
+                self._send_json(404, {"error": {"message": "not found", "type": "invalid_request"}})
+                return
             if not self._authorized():
                 self._send_unauthorized()
                 return
             self._send_json(200, self.MODELS_STATUS)
+            return
+        if path == "/admin/api/device-info":
+            if NO_STATUS:
+                self._send_json(404, {"error": {"message": "not found", "type": "invalid_request"}})
+                return
+            if not self._authorized():
+                self._send_unauthorized()
+                return
+            self._send_json(200, self.DEVICE_INFO)
             return
         if path == "/admin/api/stats":
             if not self._authorized():

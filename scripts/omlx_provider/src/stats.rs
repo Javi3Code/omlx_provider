@@ -116,7 +116,10 @@ fn usage_query(with_usage: bool, range: Option<&str>, model: Option<&str>) -> St
     format!("{ADMIN_USAGE_PATH}?{}", query.join("&"))
 }
 
-fn fetch(config: &config::Config, path: &str) -> Result<Value, String> {
+/// Fetch one path from the server as JSON. Reused by `models --status` for
+/// `/models/status` and `/admin/api/device-info`: any failure keeps the
+/// admin-endpoint hint, so an older server reads the same everywhere.
+pub(crate) fn fetch(config: &config::Config, path: &str) -> Result<Value, String> {
     let request = Request {
         method: "GET",
         path,
