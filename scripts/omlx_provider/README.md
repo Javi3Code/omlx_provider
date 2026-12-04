@@ -183,7 +183,7 @@ report no usage (streaming is unaffected).
 | Flag | Meaning |
 | --- | --- |
 | `--status` | read-only residency and device status: `GET /models/status` under the API prefix plus `GET /admin/api/device-info` at the server root |
-| `--json` | JSON array; with `--status` one merged object: `device`, `model_count`, `loaded_count`, `final_ceiling`, `current_model_memory`, and `models` (per model, S7 keys only: `id`, `loaded`, `is_loading`, `pinned`, `estimated_size`, `resident_estimated_size`, `actual_size`) |
+| `--json` | JSON array; with `--status` one merged object: `device`, `model_count`, `loaded_count`, `final_ceiling`, `current_model_memory`, and `models` (per model, only these keys: `id`, `loaded`, `is_loading`, `pinned`, `estimated_size`, `resident_estimated_size`, `actual_size`) |
 
 The table shows `ID`, `TYPE` (`model_type`), `CONTEXT` (`max_model_len`). Without
 `--status`, `models` behaves exactly as before.
