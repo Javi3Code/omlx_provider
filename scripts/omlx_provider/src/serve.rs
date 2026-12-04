@@ -113,7 +113,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         degrade_after_turns: config.serve.degrade_min_turns,
         degrade_ratio: config.serve.degrade_ratio,
     };
-    let mut tracker = sessions::Tracker::with_thresholds(sessions_log.as_deref(), thresholds)?;;
+    let mut tracker = sessions::Tracker::with_thresholds(sessions_log.as_deref(), thresholds)?;
     if let Some(path) = request_log.as_deref() {
         tracker.set_request_log(path)?;
     }

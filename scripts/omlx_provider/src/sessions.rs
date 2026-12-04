@@ -140,6 +140,7 @@ pub struct SessionState {
 }
 
 impl SessionState {
+    #[cfg(test)]
     pub fn new(model: &str, max_model_len: Option<f64>) -> SessionState {
         SessionState::with_thresholds(model, max_model_len, Thresholds::default())
     }
@@ -258,6 +259,7 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    #[cfg(test)]
     pub fn new(log_path: Option<&str>) -> Result<Tracker, String> {
         Tracker::with_thresholds(log_path, Thresholds::default())
     }
@@ -291,6 +293,8 @@ impl Tracker {
         Ok(())
     }
 
+    /// Used by unit tests in this module.
+    #[allow(dead_code)]
     pub fn max_model_len(&self, model: &str) -> Option<f64> {
         self.lens.get(model).copied()
     }

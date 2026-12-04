@@ -24,26 +24,6 @@ pub fn fetch(config: &Config) -> Result<Vec<Value>, String> {
         .unwrap_or_default())
 }
 
-/// Loaded state and real sizes, from `/models/status`.
-pub fn status(config: &Config) -> Result<Vec<Value>, String> {
-    let path = config.endpoint.joined("/models/status");
-    let request = Request {
-        method: "GET",
-        path: &path,
-        api_key: config.api_key.as_deref(),
-        body: None,
-        content_type: None,
-    };
-    let body = http::request_body(&config.endpoint, &request)?;
-    let value: Value = serde_json::from_slice(&body)
-        .map_err(|err| format!("invalid JSON from {path}: {err}"))?;
-    Ok(value
-        .get("models")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default())
-}
-
 pub fn first_id(config: &Config) -> Result<String, String> {
     let models = fetch(config)?;
     models
@@ -104,32 +84,6 @@ pub fn table(models: &[Value]) -> String {
             type_width = type_width,
             context_width = context_width
         ));
-    }
-    out
-}
-
-/// Same table plus the loaded flag and the size the server reports.
-pub fn table_with_status(models: &[Value]) -> String {
-    let base = table(models);
-    let mut out = String::new();
-    for (index, line) in base.lines().enumerate() {
-        if index == 0 {
-            out.push_str(&format!("{line}  LOADED  SIZE\n"));
-            continue;
-        }
-        let model = &models[index - 1];
-        let loaded = match model.get("loaded").and_then(Value::as_bool) {
-            Some(true) => "yes",
-            Some(false) => "no",
-            None => "-",
-        };
-        let size = model
-            .get("actual_size")
-            .or_else(|| model.get("resident_estimated_size"))
-            .and_then(Value::as_f64)
-            .map(|bytes| format!("{:.1} GB", bytes / (1024.0 * 1024.0 * 1024.0)))
-            .unwrap_or_else(|| "-".to_string());
-        out.push_str(&format!("{line}  {loaded:<6}  {size}\n"));
     }
     out
 }
