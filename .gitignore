@@ -1,0 +1,5 @@
+# Machine-local, never published (mirrors scripts/omlx_provider/.gitignore policy).
+.agents/
+.DS_Store
+odd/
+target/
