@@ -181,67 +181,12 @@ fn diagnose() -> Vec<Check> {
     checks.push(endpoint_check(&config, &config.paths.models, "models"));
     checks.push(endpoint_check(&config, &config.paths.chat, "chat"));
 
-    // The proxy check only runs when the config names a serve port: with no
-    // `serve` section there is nothing to probe and nothing to report.
-    if let Some(check) = serve_check(&config) {
-        checks.push(check);
-    }
-
     checks.push(pi_check(&served));
     checks
 }
 
 /// A HEAD-ish probe: a 404 means the name is wrong, anything else means the
 /// route exists (auth or method errors included).
-/// Probe the session-aware proxy when the config file configures one. Only an
-/// explicit `"serve": {"port": ...}` triggers the check; the default port is
-/// not probed (nothing says a proxy should be running).
-fn serve_check(config: &Config) -> Option<Check> {
-    let port = config_file_serve_port(config)?;
-    let endpoint = match config::parse_base_url(&format!("http://127.0.0.1:{port}")) {
-        Ok(endpoint) => endpoint,
-        Err(_) => return None,
-    };
-    let request = Request {
-        method: "GET",
-        path: "/healthz",
-        api_key: None,
-        body: None,
-        content_type: None,
-    };
-    // Loopback refused connections fail in milliseconds; no short timeout is
-    // needed for the dead case.
-    Some(match http::open(&endpoint, &request) {
-        Ok(connection) if connection.head.status == 200 => {
-            Check::ok("serve", format!("proxy answers on 127.0.0.1:{port}/healthz"))
-        }
-        Ok(connection) => Check::warn(
-            "serve",
-            format!("proxy on 127.0.0.1:{port} answered HTTP {}", connection.head.status),
-            "check what else listens on that port",
-        ),
-        Err(_) => Check::warn(
-            "serve",
-            format!("proxy not answering on 127.0.0.1:{port}"),
-            "omlx-client serve   (or remove serve.port from the config)",
-        ),
-    })
-}
-
-/// The serve port only as explicitly configured in the config file — `None`
-/// when the file has no `serve` section, so the default port is never probed.
-fn config_file_serve_port(config: &Config) -> Option<u16> {
-    let path = config.config_file.as_ref()?;
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    let port = value.pointer("/serve/port")?.as_u64()?;
-    if (1..=65535).contains(&port) {
-        Some(port as u16)
-    } else {
-        None
-    }
-}
-
 fn endpoint_check(config: &Config, suffix: &str, label: &str) -> Check {
     let path = config.endpoint.joined(suffix);
     let request = Request {

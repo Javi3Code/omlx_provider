@@ -19,9 +19,11 @@ omlx-client doctor        # is everything wired?
 
 ## What it is
 
-`omlx-client` talks to the OMLX server's OpenAI-compatible API. It augments
-`omlx start|serve|launch` — it does not replace it and it is not a proxy. The
-binary is named `omlx-client` so it never shadows `omlx` on `PATH`.
+`omlx-client` talks directly to the OMLX server's OpenAI-compatible API, at the
+host and port the server itself listens on, on its `/v1` path. It augments
+`omlx start|serve|launch` — it does not replace it, it is not a proxy, and it
+opens no port of its own. The binary is named `omlx-client` so it never shadows
+`omlx` on `PATH`.
 
 It adds what the server CLI leaves out: `chat`, per-request reasoning and sampling
 control, a usage summary, and a sync for Pi's provider list.
@@ -51,7 +53,6 @@ install is present. It is idempotent.
 | Command | What it does |
 | --- | --- |
 | `omlx-client chat [flags] <prompt...>` | one prompt, streamed by default |
-| `omlx-client serve [--port N] [--sessions-log PATH] [--request-log PATH]` | session-aware proxy with degradation detection |
 | `omlx-client models [--status] [--json]` | what the server is serving; `--status` adds read-only residency and device status |
 | `omlx-client stats [--json] [--usage]` | the server's own counters |
 | `omlx-client config [--json] [--show-key]` | which layer supplied each setting |
@@ -92,91 +93,6 @@ omlx-client chat --stats "count to three"
 
 `--stats` also asks the server for usage on streamed answers; when the server
 reports none, it says so on stderr.
-
-### serve
-
-`serve` is a session-aware proxy in front of the OMLX server. It is not a
-replacement for `omlx serve` — the OMLX server keeps serving — and it is not a
-plain passthrough either: it exists to watch sessions. Point any
-OpenAI-compatible client at `http://127.0.0.1:<port>` (same path prefix as the
-upstream base URL) and it forwards every request with this binary's own
-credentials; the client's key never reaches the upstream.
-
-```bash
-omlx-client serve --port 8080 --sessions-log ~/omlx-sessions.jsonl
-curl http://127.0.0.1:8080/healthz   # {"ok":true} — local, upstream not needed
-curl http://127.0.0.1:8080/sessions  # every session the proxy has seen
-```
-
-| Flag | Meaning |
-| --- | --- |
-| `--port <N>` | port to listen on (default: 8080, config `serve.port`) |
-| `--sessions-log <PATH>` | one JSON line per chat turn (default: config `serve.sessions_log`) |
-| `--request-log <PATH>` | one JSON line per chat request (default: config `serve.request_log`) |
-
-CLI flags beat the config; the config beats the defaults. Streaming answers
-pass through byte for byte. The proxy's own endpoints are `/healthz` and
-`GET /sessions`; everything else forwards.
-
-**Detection semantics.** A session is identified with zero cooperation from
-the client: the model plus the messages up to and including the first user
-message — a prefix every turn of one conversation re-sends byte for byte. Per
-turn the proxy records the server's own usage numbers (prompt / completion /
-reasoning / cached tokens, tok/s, ttft). The session's baseline is the median
-tok/s of its first `baseline_turns` turns; once it has `degrade_min_turns`
-turns, current tok/s under `degrade_ratio` of the baseline flags `degraded`.
-`context_pressure` is prompt tokens over the model's `max_model_len` from the
-catalog, and `cache_ratio` is cached over prompt tokens. `degraded` is a
-verdict to act on, not an error: the proxy keeps forwarding either way.
-
-```json
-{
-  "serve": {
-    "port": 8080,
-    "sessions_log": "/Users/you/omlx-sessions.jsonl",
-    "request_log": "/Users/you/omlx-requests.jsonl",
-    "degrade_ratio": 0.6,
-    "baseline_turns": 5,
-    "degrade_min_turns": 4,
-    "compaction": {
-      "enabled": false,
-      "keep_recent": 8,
-      "max_summary_tokens": 512
-    }
-  }
-}
-```
-
-**Compaction (opt-in).** With `compaction.enabled`, a degraded session is
-continued compacted and the third party never notices: the proxy asks the same
-model for a summary of the older half, caches it per session, and forwards
-`[system] + [summary] + [recent tail]` instead of the full history the client
-re-sent. Tool-call pairs are never split — the middle stops before the first
-message carrying `tool_calls`, `tool_call_id` or role `tool`, so those stay
-verbatim with their pairing intact. It triggers on the degraded verdict and
-also one turn early when the newest speed is already under the ratio (the
-summary is cached, so a session that recovers keeps it). Fail-open: if the
-summary request fails, the original history is forwarded untouched and that
-session is not retried for the life of the proxy. The honest limit: the summary
-comes from the same local model, so its quality is the model's.
-
-To point Pi (or any OpenAI-compatible client) at the proxy, set the base URL
-to the proxy port — `OMLX_BASE_URL=http://127.0.0.1:8080/v1` or the config
-file's `base_url` — and run the sync; `integrations/pi/README.md` has the
-details.
-
-**Per-request usage log.** With `--request-log` (or config `serve.request_log`),
-every chat request appends one JSON line with exactly these keys: `ts`
-(RFC3339, local), `model`, `session` (the session key from `--sessions-log`),
-`stream` (bool), `prompt_tokens`, `completion_tokens`, `reasoning_tokens`,
-`cached_tokens`, `generation_tps`, `ttft_ms` (measured first-byte latency,
-streaming requests only), `degraded` (bool verdict at record time). Unknown
-values are `null`. A failed append never fails the request: the problem is
-reported once on stderr and the proxy keeps serving.
-
-Known limitations: session JSONL log write failures are silent (request-log
-failures are reported once on stderr), and non-streaming responses over 1 MiB
-report no usage (streaming is unaffected).
 
 ### models
 
@@ -256,6 +172,13 @@ The machine-local file lives outside every repository. `init-config.sh` writes i
 with mode `0600` (`--dry-run`, `--force`; `OMLX_CONFIG_DIR` changes the
 directory) and fills `model` only if the server answers.
 
+**One port, one path.** The client talks directly to the OMLX server at the host
+and port the server itself listens on — `server.host` and `server.port` from
+`~/.omlx/settings.json`, or whatever `OMLX_BASE_URL` / the config file's
+`base_url` names first — and on the server's `/v1` path. It opens no port of its
+own, so there is one endpoint to point any client at and nothing in between:
+`http://127.0.0.1:8000/v1` with the values OMLX ships with.
+
 | Key | Meaning |
 | --- | --- |
 | `base_url` | what to talk to, path prefix included |
@@ -264,12 +187,14 @@ directory) and fills `model` only if the server answers.
 | `model` | default for `chat` |
 | `paths` | endpoint names under the base URL: `models` (default `/models`), `chat` (default `/chat/completions`) |
 
-Nothing about `/v1`, `/models` or `/chat/completions` is compiled in:
+OMLX serves everything under `/v1` and nowhere else (`/openai/v2` and `/models`
+answer 404), so a config file for it only needs a base URL, a key and a model:
 
 ```json
 {
-  "base_url": "http://127.0.0.1:8000/openai/v2",
-  "paths": { "models": "/catalog", "chat": "/complete" }
+  "base_url": "http://127.0.0.1:8000/v1",
+  "api_key_from": "~/.omlx/settings.json#/auth/api_key",
+  "model": "<the model id OMLX serves>"
 }
 ```
 
@@ -303,16 +228,19 @@ Plain JSON: read it with `jq`, `yq` or `python3`.
 | --- | --- | --- |
 | [`integrations/pi/`](integrations/pi/) | Pi / Gentle | regenerates only `providers.omlx` in `~/.gentle-shell/agent/models.json`, and installs an `omlx-docs` subagent that writes documentation on the local model |
 
-The binary itself knows nothing about Pi; any OpenAI-compatible client can talk to
-the server directly. See [`integrations/pi/README.md`](integrations/pi/README.md)
+The binary itself knows nothing about Pi; any OpenAI-compatible client — Pi
+included — can talk to the OMLX server directly at its own base URL
+(`http://127.0.0.1:8000/v1` with OMLX's defaults). There is no proxy to point at
+and no second port to keep in mind. See
+[`integrations/pi/README.md`](integrations/pi/README.md)
 for the guarantees of the sync and the limits of thinking levels on OMLX.
 
 ## Verification
 
 | Layer | Command | Needs |
 | --- | --- | --- |
-| unit | `cargo test --release` | nothing (33 tests) |
-| integration | `bash tests/run.sh` | the release binary built (`cargo build --release`); `tests/fake_omlx.py` as upstream (49 checks) |
+| unit | `cargo test --release` | nothing (37 tests) |
+| integration | `bash tests/run.sh` | the release binary built (`cargo build --release`); `tests/fake_omlx.py` as upstream (51 checks) |
 | bash + Pi sync | run by `tests/run.sh` through `bash tests/run-bash.sh` | nothing |
 | end-to-end | `bash tests/e2e-real.sh` | a live server; `--check-config` skips the server, `--no-build`, `--no-sync`, `--prompt TEXT` |
 | pre-push | `bash tests/publish-check.sh [--quiet]` | nothing; deny terms from `~/ai_suite/configs/publish/deny-terms.txt` or `OMLX_DENY_TERMS` |

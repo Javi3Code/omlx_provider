@@ -31,10 +31,8 @@ FAILED=""
 
 FAKE_PID=""
 EXTRA_PID=""
-SERVE_PID=""
 
 cleanup() {
-    [ -n "$SERVE_PID" ] && kill "$SERVE_PID" 2>/dev/null
     [ -n "$EXTRA_PID" ] && kill "$EXTRA_PID" 2>/dev/null
     [ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null
     rm -rf "$TMP"
@@ -629,547 +627,57 @@ test_setup_rejects_unknown_model() {
     fi
 }
 
-# ---------------------------------------------------------------- serve ---
+# ----------------------------------------------- single port and path ---
 
-start_proxy() {
-    # $1 = optional --sessions-log path, $2 = optional --request-log path.
-    # Forwards to the fake upstream.
-    SERVE_PORT=$(free_port)
+# The proxy is gone: the client uses one port and one path, the OMLX server's
+# own. `serve` must fail as an unknown subcommand, name the commands that do
+# exist, never list itself in the usage, and leave every port closed.
+test_serve_is_not_a_subcommand() {
+    local label="serve: is no longer a subcommand (nothing listens)"
+    local port code err missing="" cmd pid i
+    port=$(free_port)
     env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
-        "$BIN" serve --port "$SERVE_PORT" ${1:+--sessions-log "$1"} ${2:+--request-log "$2"} \
-        >"$TMP/serve.out" 2>"$TMP/serve.err" &
-    SERVE_PID=$!
-    local i=0
-    while [ "$i" -lt 200 ]; do
-        if curl -s -o /dev/null -m 1 "http://127.0.0.1:$SERVE_PORT/healthz"; then
-            return 0
-        fi
-        i=$((i + 1))
-        sleep 0.05
-    done
-    return 1
-}
-
-stop_proxy() {
-    [ -n "$SERVE_PID" ] && kill "$SERVE_PID" 2>/dev/null
-    SERVE_PID=""
-}
-
-test_serve_healthz_answers_locally() {
-    local out code
-    if ! start_proxy; then
-        fail "serve: /healthz answers without the upstream" "proxy did not come up: $(cat "$TMP/serve.err")"
-        return
-    fi
-    out=$(curl -s -m 5 "http://127.0.0.1:$SERVE_PORT/healthz")
-    code=$?
-    if [ "$code" -eq 0 ] && echo "$out" | grep -q '"ok": *true'; then
-        pass "serve: /healthz answers without the upstream"
-    else
-        fail "serve: /healthz answers without the upstream" "exit $code: $out"
-    fi
-}
-
-test_serve_forwards_models_and_injects_auth() {
-    local out
-    # No Authorization header on the client side: the proxy must inject its own.
-    : >"$TMP/auth.log"
-    out=$(curl -s -m 5 "http://127.0.0.1:$SERVE_PORT$PREFIX/models")
-    if echo "$out" | grep -q 'fake-small' && grep -q 'Bearer testkey' "$TMP/auth.log"; then
-        pass "serve: forwards /models and injects the upstream key"
-    else
-        fail "serve: forwards /models and injects the upstream key" \
-            "models: $out; auth log: $(cat "$TMP/auth.log")"
-    fi
-}
-
-test_serve_replaces_client_key_with_configured_one() {
-    local out
-    # A wrong client key must not reach the upstream: the proxy's key wins.
-    : >"$TMP/auth.log"
-    out=$(curl -s -m 5 -H "Authorization: Bearer wrong-key" \
-        "http://127.0.0.1:$SERVE_PORT$PREFIX/models")
-    if echo "$out" | grep -q 'fake-small' && grep -q 'Bearer testkey' "$TMP/auth.log"; then
-        pass "serve: replaces the client key with the configured one"
-    else
-        fail "serve: replaces the client key with the configured one" \
-            "models: $out; auth log: $(cat "$TMP/auth.log")"
-    fi
-}
-
-test_serve_streams_chat_passthrough() {
-    local out
-    out=$(curl -s -m 10 -N -X POST "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
-        -H 'Content-Type: application/json' \
-        -d '{"model":"fake-small","messages":[{"role":"user","content":"ping"}],"stream":true}')
-    if echo "$out" | grep -q 'data: ' && echo "$out" | grep -q '\[DONE\]'; then
-        pass "serve: streams chat SSE through unchanged"
-    else
-        fail "serve: streams chat SSE through unchanged" "got: $out"
-    fi
-}
-
-test_serve_json_chat_passthrough() {
-    local out
-    out=$(curl -s -m 10 -X POST "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
-        -H 'Content-Type: application/json' \
-        -d '{"model":"fake-small","messages":[{"role":"user","content":"ping"}]}')
-    if echo "$out" | grep -q 'Hola, mundo|ping'; then
-        pass "serve: forwards non-streaming chat and its JSON body"
-    else
-        fail "serve: forwards non-streaming chat and its JSON body" "got: $out"
-    fi
-}
-
-test_serve_reports_upstream_errors() {
-    local code
-    code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' \
-        "http://127.0.0.1:$SERVE_PORT$PREFIX/nope")
-    if [ "$code" = "404" ]; then
-        pass "serve: passes upstream status codes through"
-    else
-        fail "serve: passes upstream status codes through" "got HTTP $code"
-    fi
-}
-
-test_serve_refuses_chunked_body_with_501() {
-    local code
-    code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' \
-        -H "Transfer-Encoding: chunked" -X POST \
-        "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" -d '{}')
-    if [ "$code" = "501" ]; then
-        pass "serve: chunked request bodies get 501"
-    else
-        fail "serve: chunked request bodies get 501" "got HTTP $code"
-    fi
-}
-
-test_serve_rejects_malformed_content_length_with_400() {
-    # curl rewrites a hand-set Content-Length, so speak the raw protocol.
-    local out
-    out=$(python3 - "$SERVE_PORT" "$PREFIX/chat/completions" <<'PYEOF'
-import socket, sys
-sock = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5)
-request = ("POST " + sys.argv[2] + " HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: abc\r\n\r\n{}").encode()
-sock.sendall(request)
-try:
-    data = sock.recv(4096)
-except socket.timeout:
-    data = b"<timeout>"
-print(data.decode("utf-8", "replace").split("\r\n")[0])
-PYEOF
-)
-    if echo "$out" | grep -q ' 400 '; then
-        pass "serve: malformed Content-Length gets 400"
-    else
-        fail "serve: malformed Content-Length gets 400" "status line: $out"
-    fi
-}
-
-test_serve_rejects_oversized_body_with_413() {
-    local code
-    code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -X POST \
-        "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
-        -H 'Content-Type: application/json' -H 'Content-Length: 70000000' -d '{}')
-    if [ "$code" = "413" ]; then
-        pass "serve: oversized body gets 413"
-    else
-        fail "serve: oversized body gets 413" "got HTTP $code"
-    fi
-}
-
-test_serve_rejects_port_zero() {
-    local out code pid
-    # Watchdog: if a regression ever makes --port 0 listen, the run must fail,
-    # not hang. Bash 3.2: no timeout(1) on macOS, so poll and kill.
-    env OMLX_BASE_URL="$BASE_URL" OMLX_API_KEY="testkey" \
-        "$BIN" serve --port 0 >"$TMP/port0.out" 2>&1 &
+        "$BIN" serve --port "$port" >"$TMP/gone.out" 2>"$TMP/gone.err" &
     pid=$!
-    local i=0
-    while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 60 ]; do
-        i=$((i + 1))
+    i=0
+    while [ "$i" -lt 40 ] && kill -0 "$pid" 2>/dev/null; do
         sleep 0.05
-done
+        i=$((i + 1))
+    done
     if kill -0 "$pid" 2>/dev/null; then
+        local listening=""
+        if curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/healthz"; then
+            listening=" and answered on port $port"
+        fi
         kill "$pid" 2>/dev/null
         wait "$pid" 2>/dev/null
-        fail "serve: rejects --port 0" "--port 0 started listening instead of failing"
+        fail "$label" "still running${listening}; the proxy must not exist"
         return
     fi
-    wait "$pid" 2>/dev/null
+    wait "$pid"
     code=$?
-    out=$(cat "$TMP/port0.out")
-    if [ "$code" -ne 0 ] && echo "$out" | grep -q 'between 1 and 65535'; then
-        pass "serve: rejects --port 0"
-    else
-        fail "serve: rejects --port 0" "exit $code: $out"
-    fi
-}
+    err=$(cat "$TMP/gone.err")
 
-test_serve_tracks_sessions_and_logs_jsonl() {
-    local out turn_line
-    if ! start_proxy "$TMP/sessions.jsonl"; then
-        fail "serve: session tracking with JSONL log" "proxy did not come up: $(cat "$TMP/serve.err")"
+    if [ "$code" -eq 0 ]; then
+        fail "$label" "exit 0; expected a non-zero exit"
         return
     fi
-    # Two turns of one conversation: the prefix (first user message) repeats.
-    curl -s -o /dev/null -m 10 -X POST "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
-        -H 'Content-Type: application/json' \
-        -d '{"model":"fake-small","messages":[{"role":"user","content":"hola"}],"stream":true}'
-    curl -s -o /dev/null -m 10 -X POST "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
-        -H 'Content-Type: application/json' \
-        -d '{"model":"fake-small","messages":[{"role":"user","content":"hola"},{"role":"assistant","content":"chau"},{"role":"user","content":"seguimos"}],"stream":true}'
-
-    out=$(curl -s -m 5 "http://127.0.0.1:$SERVE_PORT/sessions")
-    if printf '%s' "$out" | python3 -c '
-import json, sys
-payload = json.load(sys.stdin)
-sessions = payload["sessions"]
-assert len(sessions) == 1, sessions
-session = sessions[0]
-assert session["turns"] == 2, session
-assert session["model"] == "fake-small", session
-assert session["usage"]["tps"] == 149.32, session
-assert session["usage"]["prompt_tokens"] == 14, session
-assert session["baseline_tps"] == 149.32, session
-assert session["max_model_len"] == 8192, session
-assert "context_pressure" in session, session
-' 2>/dev/null; then
-        pass "serve: /sessions reports one session with two turns of usage"
-    else
-        fail "serve: /sessions reports one session with two turns of usage" "$out"
-    fi
-
-    if [ -s "$TMP/sessions.jsonl" ] && [ "$(wc -l <"$TMP/sessions.jsonl" | tr -d ' ')" = "2" ]; then
-        turn_line=$(python3 -c '
-import json, sys
-with open(sys.argv[1]) as handle:
-    lines = [json.loads(line) for line in handle if line.strip()]
-print("ok" if [line["turn"] for line in lines] == [1, 2] and all(line["session"] == lines[0]["session"] for line in lines) else "bad")
-' "$TMP/sessions.jsonl" 2>/dev/null)
-        if [ "$turn_line" = "ok" ]; then
-            pass "serve: JSONL session log gets one line per turn"
-        else
-            fail "serve: JSONL session log gets one line per turn" "$(cat "$TMP/sessions.jsonl")"
-        fi
-    else
-        fail "serve: JSONL session log gets one line per turn" \
-            "log: $(cat "$TMP/sessions.jsonl" 2>/dev/null)"
-    fi
-    stop_proxy
-}
-
-test_serve_request_log_rows() {
-    if ! start_proxy "$TMP/reqlog-sessions.jsonl" "$TMP/request.log"; then
-        fail "serve: --request-log appends one row per chat request" \
-            "proxy did not come up: $(cat "$TMP/serve.err")"
+    if curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/healthz"; then
+        fail "$label" "something answers on port $port"
         return
     fi
-    # One streaming and one non-streaming chat request, one row each.
-    curl -s -o /dev/null -m 10 -X POST "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
-        -H 'Content-Type: application/json' \
-        -d '{"model":"fake-small","messages":[{"role":"user","content":"stream one"}],"stream":true}'
-    curl -s -o /dev/null -m 10 -X POST "http://127.0.0.1:$SERVE_PORT$PREFIX/chat/completions" \
-        -H 'Content-Type: application/json' \
-        -d '{"model":"fake-small","messages":[{"role":"user","content":"plain one"}]}'
-    sleep 0.5
-    stop_proxy
-
-    if [ -s "$TMP/request.log" ] && python3 - "$TMP/request.log" <<'PYEOF' 2>"$TMP/reqlog.err"
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as handle:
-    rows = [json.loads(line) for line in handle if line.strip()]
-assert len(rows) == 2, rows
-keys = {"ts", "model", "session", "stream", "prompt_tokens", "completion_tokens",
-        "reasoning_tokens", "cached_tokens", "generation_tps", "ttft_ms", "degraded"}
-for row in rows:
-    assert set(row.keys()) == keys, row
-    assert row["model"] == "fake-small", row
-    assert isinstance(row["session"], str) and row["session"], row
-    assert row["prompt_tokens"] > 0, row
-    assert row["completion_tokens"] > 0, row
-    assert isinstance(row["stream"], bool), row
-    assert isinstance(row["degraded"], bool), row
-    ts = row["ts"]
-    assert len(ts) == 25 and ts[10] == "T" and ts[19] in "+-" and ts[22] == ":", ts
-streamed = [row for row in rows if row["stream"]]
-plain = [row for row in rows if not row["stream"]]
-assert len(streamed) == 1 and len(plain) == 1, rows
-assert isinstance(streamed[0]["ttft_ms"], (int, float)), streamed[0]
-assert plain[0]["ttft_ms"] is None, plain[0]
-PYEOF
-    then
-        pass "serve: --request-log appends one row per chat request"
-    else
-        fail "serve: --request-log appends one row per chat request" \
-            "$(cat "$TMP/reqlog.err" 2>/dev/null) log: $(cat "$TMP/request.log" 2>/dev/null)"
-    fi
-
-    if [ -s "$TMP/reqlog-sessions.jsonl" ] &&
-        [ "$(wc -l <"$TMP/reqlog-sessions.jsonl" | tr -d ' ')" = "2" ]; then
-        pass "serve: request log and session log coexist"
-    else
-        fail "serve: request log and session log coexist" \
-            "session log: $(cat "$TMP/reqlog-sessions.jsonl" 2>/dev/null)"
-    fi
-}
-
-test_serve_reads_port_and_log_from_config() {
-    local cfg port out
-    port=$(free_port)
-    cfg="$TMP/serve-env.json"
-    cat >"$cfg" <<JSON
-{
-  "base_url": "$BASE_URL",
-  "api_key": "testkey",
-  "serve": {"port": $port, "sessions_log": "$TMP/config-sessions.jsonl"}
-}
-JSON
-    rm -f "$TMP/config-sessions.jsonl"
-    env OMLX_CONFIG="$cfg" "$BIN" serve >"$TMP/serve.out" 2>"$TMP/serve.err" &
-    SERVE_PID=$!
-    local i=0
-    while [ "$i" -lt 200 ]; do
-        if curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/healthz"; then
-            break
-        fi
-        i=$((i + 1))
-        sleep 0.05
-    done
-    if ! curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/healthz"; then
-        fail "serve: port and sessions_log come from the config file" \
-            "proxy did not come up on $port: $(cat "$TMP/serve.err")"
-        stop_proxy
+    if printf '%s' "$err" | grep -q 'omlx-client serve'; then
+        fail "$label" "the usage still lists serve: $err"
         return
     fi
-    curl -s -o /dev/null -m 10 -X POST "http://127.0.0.1:$port$PREFIX/chat/completions" \
-        -H 'Content-Type: application/json' \
-        -d '{"model":"fake-small","messages":[{"role":"user","content":"hola"}],"stream":true}'
-    stop_proxy
-    if [ -s "$TMP/config-sessions.jsonl" ]; then
-        pass "serve: port and sessions_log come from the config file"
-    else
-        fail "serve: port and sessions_log come from the config file" \
-            "no JSONL at the configured path"
-    fi
-}
-
-test_doctor_checks_the_serve_proxy() {
-    local cfg port out
-    port=$(free_port)
-    cfg="$TMP/serve-env.json"
-    if [ ! -f "$cfg" ]; then
-        cat >"$cfg" <<JSON
-{
-  "base_url": "$BASE_URL",
-  "api_key": "testkey",
-  "serve": {"port": $port}
-}
-JSON
-    fi
-
-    # Dead port: warn, not FAIL (the proxy is optional infrastructure).
-    out=$(env OMLX_CONFIG="$cfg" "$BIN" doctor 2>/dev/null)
-    if echo "$out" | grep -q 'warn.*serve.*not answering'; then
-        pass "doctor: warns when the configured serve proxy is down"
-    else
-        fail "doctor: warns when the configured serve proxy is down" "$(echo "$out" | grep serve)"
-    fi
-
-    # Live proxy: ok.
-    env OMLX_CONFIG="$cfg" "$BIN" serve >"$TMP/serve.out" 2>"$TMP/serve.err" &
-    SERVE_PID=$!
-    local i=0
-    while [ "$i" -lt 200 ]; do
-        curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/healthz" && break
-        i=$((i + 1))
-        sleep 0.05
+    for cmd in chat models stats config doctor setup; do
+        printf '%s' "$err" | grep -q "omlx-client $cmd" || missing="$missing $cmd"
     done
-    out=$(env OMLX_CONFIG="$cfg" "$BIN" doctor 2>/dev/null)
-    if echo "$out" | grep -q 'ok.*serve.*healthz'; then
-        pass "doctor: ok when the serve proxy answers"
-    else
-        fail "doctor: ok when the serve proxy answers" "$(echo "$out" | grep serve)"
+    if [ -n "$missing" ]; then
+        fail "$label" "the usage does not name:$missing -- $err"
+        return
     fi
-    stop_proxy
-
-    # No serve section in the config: the check is absent, not warn.
-    out=$(cli doctor 2>/dev/null)
-    if echo "$out" | grep -q ' serve '; then
-        fail "doctor: skips the serve check when unconfigured" "$(echo "$out" | grep serve)"
-    else
-        pass "doctor: skips the serve check when unconfigured"
-    fi
-}
-
-test_serve_compaction_rewrites_degraded_history() {
-    local cfg port
-    port=$(free_port)
-    cfg="$TMP/compact-env.json"
-    cat >"$cfg" <<JSON
-{
-  "base_url": "http://127.0.0.1:$COMPACT_FAKE_PORT/v1",
-  "api_key": "testkey",
-  "serve": {
-    "port": $port,
-    "sessions_log": "$TMP/compact-sessions.jsonl",
-    "degrade_min_turns": 4,
-    "compaction": {"enabled": true, "keep_recent": 2}
-  }
-}
-JSON
-    rm -f "$TMP/compact-sessions.jsonl"
-    env OMLX_CONFIG="$cfg" "$BIN" serve >"$TMP/compact.out" 2>"$TMP/compact.err" &
-    SERVE_PID=$!
-    local i=0
-    while [ "$i" -lt 200 ]; do
-        curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/healthz" && break
-        i=$((i + 1))
-        sleep 0.05
-    done
-
-    # Six turns of ONE conversation, each re-sending the whole history, as the
-    # third party really does. The fake reports falling tok/s (100,100,100,
-    # 100,100,20), so the last turn is far under the baseline. The body is
-    # built by python3 so the JSON is always well formed.
-    python3 - "$port" <<'PYEOF'
-import json, sys, urllib.request
-port = sys.argv[1]
-url = f"http://127.0.0.1:{port}/v1/chat/completions"
-messages = [{"role": "user", "content": "start"}]
-# Seven turns: the drop lands on turn six, so the rewrite applies on turn
-# seven (the summary is cached on the turn that reports the drop).
-for turn in range(1, 8):
-    messages.append({"role": "assistant", "content": f"a{turn}"})
-    messages.append({"role": "user", "content": f"u{turn}"})
-    body = json.dumps({"model": "fake-small", "stream": True, "messages": messages}).encode()
-    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=20) as response:
-        response.read()
-PYEOF
-    sleep 0.3
-    local sessions compacted
-    sessions=$(curl -s -m 5 "http://127.0.0.1:$port/sessions")
-    stop_proxy
-
-    compacted=$(printf '%s' "$sessions" | python3 -c '
-import json, sys
-try:
-    session = json.load(sys.stdin)["sessions"][0]
-except Exception:
-    print("no-session"); raise SystemExit
-print("yes" if session.get("compacted") else "no")
-' 2>/dev/null)
-    if [ "$compacted" = "yes" ]; then
-        pass "serve: a degraded session gets compacted"
-    else
-        fail "serve: a degraded session gets compacted" "$sessions"
-    fi
-
-    if printf '%s' "$sessions" | python3 -c '
-import json, sys
-session = json.load(sys.stdin)["sessions"][0]
-original = session.get("original_messages")
-compacted = session.get("compacted_messages")
-assert isinstance(original, int) and isinstance(compacted, int), session
-assert compacted < original, (original, compacted)
-' 2>/dev/null; then
-        pass "serve: the compacted history is shorter than the original"
-    else
-        fail "serve: the compacted history is shorter than the original" "$sessions"
-    fi
-
-    if [ -s "$TMP/compact-sessions.jsonl" ] && grep -q '"compacted":true' "$TMP/compact-sessions.jsonl"; then
-        pass "serve: the JSONL log records the compaction"
-    else
-        fail "serve: the JSONL log records the compaction" "$(tail -2 "$TMP/compact-sessions.jsonl" 2>/dev/null)"
-    fi
-}
-
-test_serve_compaction_off_by_default() {
-    local cfg port configureq
-    port=$(free_port)
-    cfg="$TMP/nocompact-env.json"
-    cat >"$cfg" <<JSON
-{
-  "base_url": "http://127.0.0.1:$COMPACT_FAKE_PORT/v1",
-  "api_key": "testkey",
-  "serve": {"port": $port}
-}
-JSON
-    env OMLX_CONFIG="$cfg" "$BIN" serve >"$TMP/nocompact.out" 2>"$TMP/nocompact.err" &
-    SERVE_PID=$!
-    local i=0
-    while [ "$i" -lt 200 ]; do
-        curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/healthz" && break
-        i=$((i + 1))
-        sleep 0.05
-    done
-    python3 - "$port" <<'PYEOF'
-import json, sys, urllib.request
-port = sys.argv[1]
-url = f"http://127.0.0.1:{port}/v1/chat/completions"
-messages = [{"role": "user", "content": "start"}]
-# Seven turns: the drop lands on turn six, so the rewrite applies on turn
-# seven (the summary is cached on the turn that reports the drop).
-for turn in range(1, 8):
-    messages.append({"role": "assistant", "content": f"a{turn}"})
-    messages.append({"role": "user", "content": f"u{turn}"})
-    body = json.dumps({"model": "fake-small", "stream": True, "messages": messages}).encode()
-    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=20) as response:
-        response.read()
-PYEOF
-    sleep 0.3
-    local sessions
-    sessions=$(curl -s -m 5 "http://127.0.0.1:$port/sessions")
-    stop_proxy
-    if printf '%s' "$sessions" | python3 -c '
-import json, sys
-session = json.load(sys.stdin)["sessions"][0]
-assert not session.get("compacted"), session
-' 2>/dev/null; then
-        pass "serve: compaction stays off when not configured"
-    else
-        fail "serve: compaction stays off when not configured" "$sessions"
-    fi
-}
-
-test_serve_proxy_suite() {
-    # One proxy instance shared by the checks above, then stopped.
-    test_serve_healthz_answers_locally
-    test_serve_forwards_models_and_injects_auth
-    test_serve_replaces_client_key_with_configured_one
-    test_serve_streams_chat_passthrough
-    test_serve_json_chat_passthrough
-    test_serve_reports_upstream_errors
-    test_serve_refuses_chunked_body_with_501
-    test_serve_rejects_malformed_content_length_with_400
-    test_serve_rejects_oversized_body_with_413
-    test_serve_rejects_port_zero
-    stop_proxy
-    test_serve_tracks_sessions_and_logs_jsonl
-    test_serve_request_log_rows
-    test_serve_reads_port_and_log_from_config
-    test_doctor_checks_the_serve_proxy
-
-    # Compaction needs its own upstream with a tok/s sequence: a degraded
-    # session is what triggers the rewrite.
-    COMPACT_FAKE_PORT=$(free_port)
-    env OMLX_FAKE_API_KEY="testkey" OMLX_FAKE_TPS_SEQUENCE="100,100,100,100,100,20" \
-        python3 "$FAKE" "$COMPACT_FAKE_PORT" >"$TMP/compact-fake.out" 2>&1 &
-    EXTRA_PID=$!
-    local i=0
-    while [ "$i" -lt 200 ]; do
-        curl -s -o /dev/null -m 1 -H "Authorization: Bearer testkey" \
-            "http://127.0.0.1:$COMPACT_FAKE_PORT/v1/models" && break
-        i=$((i + 1))
-        sleep 0.05
-    done
-    test_serve_compaction_rewrites_degraded_history
-    test_serve_compaction_off_by_default
-    kill "$EXTRA_PID" 2>/dev/null
-    EXTRA_PID=""
+    pass "$label"
 }
 
 # ------------------------------------------------------------------ chat ---
@@ -1487,7 +995,7 @@ test_chat_sends_reasoning_and_sampling
 test_chat_stats_reports_usage
 test_chat_stats_asks_for_usage_when_streaming
 test_chat_rejects_bad_values
-test_serve_proxy_suite
+test_serve_is_not_a_subcommand
 
 
 # The extension suite lives beside the CLI suite and is optional on its own.

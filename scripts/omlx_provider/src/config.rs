@@ -40,10 +40,6 @@ pub struct Config {
     pub model: Option<String>,
     /// Endpoint names under the base URL.
     pub paths: Paths,
-    /// Concurrency and rate limits for the proxy.
-    pub limits: Limits,
-    /// Settings for the `serve` subcommand.
-    pub serve: ServeConfig,
 }
 
 /// Endpoint names under the base URL. They are OpenAI's defaults, but a server
@@ -144,178 +140,6 @@ fn read_json(path: &Path, what: &str) -> Result<Value, String> {
     }
     serde_json::from_str(&text)
         .map_err(|err| format!("{what} {} is not valid JSON: {err}", path.display()))
-}
-
-/// Concurrency and rate limits for the proxy, layered like the rest:
-/// environment > config file > defaults. The defaults protect a local OMLX
-/// server without throttling a single user: bounded concurrency, no RPM cap.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Limits {
-    /// Maximum requests forwarded upstream at the same time.
-    pub max_concurrent: usize,
-    /// Maximum requests per minute (sliding window). `None` = no rate cap.
-    pub max_requests_per_minute: Option<usize>,
-    /// How long a lease may be held before reclamation. Defaults to the read
-    /// timeout: a live generation must never be reclaimed as a zombie.
-    pub slot_ttl: Duration,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            max_concurrent: 16,
-            max_requests_per_minute: None,
-            slot_ttl: READ_TIMEOUT,
-        }
-    }
-}
-
-impl Limits {
-    /// Build the adapter config from these limits.
-    pub fn adapter_config(&self) -> jai_inference_rate_limiter_adapter::Config {
-        let mut builder = jai_inference_rate_limiter_adapter::Config::builder()
-            .max_concurrent(self.max_concurrent)
-            .slot_ttl(self.slot_ttl);
-        if let Some(rpm) = self.max_requests_per_minute {
-            builder = builder.max_requests_per_minute(rpm);
-        }
-        builder.build()
-    }
-}
-
-/// Settings for `serve`, layered like the rest: a `"serve"` object in the
-/// config file (or `OMLX_SERVE_JSON` in the environment) per-field over the
-/// defaults. CLI flags beat both.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CompactionConfig {
-    /// Whether compaction is enabled.
-    pub enabled: bool,
-    /// Number of messages at the tail of the conversation to keep verbatim.
-    pub keep_recent: usize,
-    /// Maximum tokens for the summarization request.
-    pub max_summary_tokens: u64,
-}
-
-impl Default for CompactionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            keep_recent: 8,
-            max_summary_tokens: 512,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ServeConfig {
-    /// Port the proxy listens on.
-    pub port: u16,
-    /// Optional path for the per-turn JSONL session log.
-    pub sessions_log: Option<String>,
-    /// Optional path for the per-request JSONL usage log.
-    pub request_log: Option<String>,
-    /// Current speed under this fraction of the baseline flags degradation.
-    pub degrade_ratio: f64,
-    /// How many of a session's first turns define its baseline.
-    pub baseline_turns: usize,
-    /// Minimum turns before a session can be called degraded.
-    pub degrade_min_turns: usize,
-    /// Compaction settings.
-    pub compaction: CompactionConfig,
-}
-
-impl Default for ServeConfig {
-    fn default() -> Self {
-        Self {
-            port: 8080,
-            sessions_log: None,
-            request_log: None,
-            degrade_ratio: 0.6,
-            baseline_turns: 5,
-            degrade_min_turns: 4,
-            compaction: CompactionConfig::default(),
-        }
-    }
-}
-
-/// Resolve serve settings from an optional environment object and config
-/// file. Pure: no IO, testable. Environment wins per-field over the file.
-fn decide_serve(env: Option<&Value>, file: Option<&Value>) -> ServeConfig {
-    let mut serve = ServeConfig::default();
-    for source in [file, env] {
-        let Some(value) = source.and_then(|value| value.get("serve")) else {
-            continue;
-        };
-        if let Some(port) = value.get("port").and_then(Value::as_u64) {
-            if (1..=65535).contains(&port) {
-                serve.port = port as u16;
-            }
-        }
-        if let Some(path) = value.get("sessions_log").and_then(Value::as_str) {
-            let path = path.trim();
-            if !path.is_empty() {
-                serve.sessions_log = Some(path.to_string());
-            }
-        }
-        if let Some(path) = value.get("request_log").and_then(Value::as_str) {
-            let path = path.trim();
-            if !path.is_empty() {
-                serve.request_log = Some(path.to_string());
-            }
-        }
-        if let Some(ratio) = value.get("degrade_ratio").and_then(Value::as_f64) {
-            if ratio.is_finite() && ratio > 0.0 && ratio <= 1.0 {
-                serve.degrade_ratio = ratio;
-            }
-        }
-        if let Some(turns) = value.get("baseline_turns").and_then(Value::as_u64) {
-            if turns >= 1 {
-                serve.baseline_turns = turns as usize;
-            }
-        }
-        if let Some(turns) = value.get("degrade_min_turns").and_then(Value::as_u64) {
-            if turns >= 1 {
-                serve.degrade_min_turns = turns as usize;
-            }
-        }
-        if let Some(compaction) = value.get("compaction").and_then(|v| v.as_object()) {
-            if let Some(enabled) = compaction.get("enabled").and_then(Value::as_bool) {
-                serve.compaction.enabled = enabled;
-            }
-            if let Some(recent) = compaction.get("keep_recent").and_then(Value::as_u64) {
-                if recent >= 1 {
-                    serve.compaction.keep_recent = recent as usize;
-                }
-            }
-            if let Some(tokens) = compaction.get("max_summary_tokens").and_then(Value::as_u64) {
-                if tokens >= 16 {
-                    serve.compaction.max_summary_tokens = tokens;
-                }
-            }
-        }
-    }
-    serve
-}
-
-/// Resolve limits from an optional environment object and config file.
-/// Pure: no IO, testable. Environment wins per-field over the file.
-fn decide_limits(env: Option<&Value>, file: Option<&Value>) -> Limits {
-    let mut limits = Limits::default();
-    for source in [file, env] {
-        let Some(value) = source.and_then(|value| value.get("limits")) else {
-            continue;
-        };
-        if let Some(n) = value.get("max_concurrent").and_then(Value::as_u64) {
-            limits.max_concurrent = n as usize;
-        }
-        if let Some(rpm) = value.get("max_requests_per_minute").and_then(Value::as_u64) {
-            limits.max_requests_per_minute = Some(rpm as usize);
-        }
-        if let Some(secs) = value.get("slot_ttl_secs").and_then(Value::as_u64) {
-            limits.slot_ttl = Duration::from_secs(secs);
-        }
-    }
-    limits
 }
 
 fn load_settings() -> Result<Option<Value>, String> {
@@ -482,14 +306,6 @@ pub fn resolve() -> Result<Config, String> {
     let model = file.as_ref().and_then(|value| text_of(value, "model"));
     let paths = Paths::from_file(file.as_ref());
 
-    let limits_env = env_nonempty("OMLX_LIMITS_JSON")
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-    let limits = decide_limits(limits_env.as_ref(), file.as_ref());
-
-    let serve_env = env_nonempty("OMLX_SERVE_JSON")
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-    let serve = decide_serve(serve_env.as_ref(), file.as_ref());
-
     Ok(Config {
         base_url,
         endpoint,
@@ -499,8 +315,6 @@ pub fn resolve() -> Result<Config, String> {
         config_file: path,
         model,
         paths,
-        limits,
-        serve,
     })
 }
 
@@ -656,9 +470,9 @@ mod tests {
 
     #[test]
     fn trims_trailing_slash() {
-        let endpoint = parse_base_url("http://localhost:8080/v1/").unwrap();
+        let endpoint = parse_base_url("http://localhost:9100/v1/").unwrap();
         assert_eq!(endpoint.path, "/v1");
-        assert_eq!(endpoint.port, 8080);
+        assert_eq!(endpoint.port, 9100);
     }
 
     #[test]
@@ -706,130 +520,5 @@ mod tests {
         if let Some(path) = default_config_path() {
             assert!(path.ends_with("ai_suite/configs/omlx/env.json"), "{}", path.display());
         }
-    }
-
-    #[test]
-    fn serve_defaults_when_unconfigured() {
-        let serve = decide_serve(None, None);
-        assert_eq!(serve, ServeConfig::default());
-        assert_eq!(serve.port, 8080);
-        assert_eq!(serve.sessions_log, None);
-    }
-
-    #[test]
-    fn serve_comes_from_the_config_file() {
-        let file = json!({"serve": {
-            "port": 9100,
-            "sessions_log": "/tmp/omlx-sessions.jsonl",
-            "degrade_ratio": 0.5,
-            "baseline_turns": 3,
-            "degrade_min_turns": 2
-        }});
-        let serve = decide_serve(None, Some(&file));
-        assert_eq!(serve.port, 9100);
-        assert_eq!(serve.sessions_log.as_deref(), Some("/tmp/omlx-sessions.jsonl"));
-        assert_eq!(serve.degrade_ratio, 0.5);
-        assert_eq!(serve.baseline_turns, 3);
-        assert_eq!(serve.degrade_min_turns, 2);
-    }
-
-    #[test]
-    fn serve_environment_beats_file_per_field() {
-        let file = json!({"serve": {"port": 9100, "degrade_ratio": 0.5}});
-        let env = json!({"serve": {"port": 9200}});
-        let serve = decide_serve(Some(&env), Some(&file));
-        assert_eq!(serve.port, 9200);
-        assert_eq!(serve.degrade_ratio, 0.5);
-    }
-
-    #[test]
-    fn serve_compaction_defaults() {
-        let serve = decide_serve(None, None);
-        assert_eq!(serve.compaction, CompactionConfig::default());
-    }
-
-    #[test]
-    fn serve_compaction_overrides() {
-        let file = json!({"serve": {
-            "compaction": {
-                "enabled": true,
-                "keep_recent": 12,
-                "max_summary_tokens": 1024
-            }
-        }});
-        let serve = decide_serve(None, Some(&file));
-        assert_eq!(serve.compaction.enabled, true);
-        assert_eq!(serve.compaction.keep_recent, 12);
-        assert_eq!(serve.compaction.max_summary_tokens, 1024);
-    }
-
-    #[test]
-    fn serve_compaction_invalid_values() {
-        let file = json!({"serve": {
-            "compaction": {
-                "enabled": true,
-                "keep_recent": 0,
-                "max_summary_tokens": 5
-            }
-        }});
-        let serve = decide_serve(None, Some(&file));
-        assert_eq!(serve.compaction.enabled, true);
-        assert_eq!(serve.compaction.keep_recent, 8); // default
-        assert_eq!(serve.compaction.max_summary_tokens, 512); // default
-    }
-
-    #[test]
-    fn serve_blank_sessions_log_stays_unset() {
-        let file = json!({"serve": {"sessions_log": "   "}});
-        assert_eq!(decide_serve(None, Some(&file)).sessions_log, None);
-    }
-
-    #[test]
-    fn serve_request_log_layers_like_sessions_log() {
-        assert_eq!(decide_serve(None, None).request_log, None);
-        let file = json!({"serve": {"request_log": "/tmp/omlx-requests.jsonl"}});
-        assert_eq!(decide_serve(None, Some(&file)).request_log.as_deref(), Some("/tmp/omlx-requests.jsonl"));
-        let env = json!({"serve": {"request_log": "/tmp/env-requests.jsonl"}});
-        assert_eq!(
-            decide_serve(Some(&env), Some(&file)).request_log.as_deref(),
-            Some("/tmp/env-requests.jsonl")
-        );
-        let blank = json!({"serve": {"request_log": "   "}});
-        assert_eq!(decide_serve(None, Some(&blank)).request_log, None);
-    }
-
-    #[test]
-    fn limits_default_when_unconfigured() {
-        let limits = decide_limits(None, None);
-        assert_eq!(limits.max_concurrent, 16);
-        assert_eq!(limits.max_requests_per_minute, None);
-        assert_eq!(limits.slot_ttl, Duration::from_secs(600));
-    }
-
-    #[test]
-    fn limits_come_from_the_config_file() {
-        let file = json!({"limits": {"max_concurrent": 3, "max_requests_per_minute": 60, "slot_ttl_secs": 120}});
-        let limits = decide_limits(None, Some(&file));
-        assert_eq!(limits.max_concurrent, 3);
-        assert_eq!(limits.max_requests_per_minute, Some(60));
-        assert_eq!(limits.slot_ttl, Duration::from_secs(120));
-    }
-
-    #[test]
-    fn limits_environment_beats_file() {
-        let file = json!({"limits": {"max_concurrent": 3}});
-        let env = json!({"limits": {"max_concurrent": 9, "max_requests_per_minute": 30}});
-        let limits = decide_limits(Some(&env), Some(&file));
-        assert_eq!(limits.max_concurrent, 9);
-        assert_eq!(limits.max_requests_per_minute, Some(30));
-    }
-
-    #[test]
-    fn limits_partial_config_keeps_defaults() {
-        let file = json!({"limits": {"max_requests_per_minute": 12}});
-        let limits = decide_limits(None, Some(&file));
-        assert_eq!(limits.max_concurrent, 16);
-        assert_eq!(limits.max_requests_per_minute, Some(12));
-        assert_eq!(limits.slot_ttl, Duration::from_secs(600));
     }
 }

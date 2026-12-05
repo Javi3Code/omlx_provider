@@ -6,6 +6,15 @@
 # every machine-specific detail from the external config
 # (~/ai_suite/configs/omlx/env.json, or $OMLX_CONFIG) instead of hardcoding it.
 #
+# What it checks, all of it against the OMLX server on its own host/port, on
+# the /v1 prefix the config resolves:
+#     1. config resolution (base url, api key present, key never printed)
+#     2. cargo build --release
+#     3. `models` against the live server
+#     4. `chat --no-stream` and `chat` streaming (text only on stdout)
+#     5. the bash extension (`omlx-health`, `omlx-models`)
+#     6. `sync-models.sh --dry-run` against the real models.json
+#
 # Usage:
 #     tests/e2e-real.sh                 # full run against the live server
 #     tests/e2e-real.sh --check-config  # only validate config resolution, no server
@@ -46,7 +55,7 @@ while [ $# -gt 0 ]; do
             PROMPT="${1:-}"
             ;;
         -h | --help)
-            sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -104,7 +113,7 @@ BASE_URL=$(config_field base_url)
 CONFIG_MODEL=$(config_field model)
 KEY_PRESENT=$(config_field api_key_present)
 
-# Nothing here assumes /v1 or /healthz: both come from the resolved config.
+# Nothing here assumes /v1: the api prefix comes from the resolved base URL.
 API_PREFIX=$(python3 - "$BASE_URL" <<'PY2'
 import sys
 from urllib.parse import urlsplit
@@ -112,16 +121,7 @@ from urllib.parse import urlsplit
 print(urlsplit(sys.argv[1]).path.rstrip("/"))
 PY2
 )
-HEALTH_PATH=$(python3 - "$TMP/config.json" <<'PY2'
-import json
-import sys
-
-data = json.load(open(sys.argv[1], encoding="utf-8"))
-print((data.get("paths") or {}).get("health") or "/healthz")
-PY2
-)
 printf 'api prefix:  %s\n' "${API_PREFIX:-<none>}"
-printf 'health path: %s\n' "$HEALTH_PATH"
 
 say "configuracion (externa, fuera de git)"
 printf 'config file: %s\n' "$(config_field config_file)"
@@ -261,70 +261,6 @@ if [ "$DO_SYNC" -eq 1 ]; then
         fail "sync --dry-run responde sin escribir" "$(cat "$TMP/sync.err")"
     fi
 fi
-
-# ------------------------------------------------------------- serve  ----
-# The proxy against the real server: /healthz answers locally, a real chat
-# streams through it, and /sessions records the turn with real usage numbers.
-say "serve contra el server real (proxy, sesiones)"
-SERVE_PORT=$(python3 -c 'import socket
-s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-SESSIONS_LOG="$TMP/real-sessions.jsonl"
-"$BIN" serve --port "$SERVE_PORT" --sessions-log "$SESSIONS_LOG" >"$TMP/serve.out" 2>"$TMP/serve.err" &
-SERVE_PID=$!
-SERVE_READY=0
-i=0
-while [ "$i" -lt 200 ]; do
-    if curl -s -o /dev/null -m 1 "http://127.0.0.1:$SERVE_PORT/healthz"; then
-        SERVE_READY=1
-        break
-    fi
-    i=$((i + 1))
-    sleep 0.05
-done
-if [ "$SERVE_READY" -eq 1 ]; then
-    pass "serve: /healthz responde en el puerto elegido"
-else
-    fail "serve: /healthz responde en el puerto elegido" "$(cat "$TMP/serve.err")"
-fi
-
-if [ "$SERVE_READY" -eq 1 ] && [ -n "$MODEL" ]; then
-    # Un turno real a traves del proxy: el modelo contesta y el proxy lo cuenta.
-    STATUS=$(curl -s -o "$TMP/serve-chat.txt" -m 120 -w '%{http_code}' \
-        -X POST "http://127.0.0.1:$SERVE_PORT/v1/chat/completions" \
-        -H 'Content-Type: application/json' \
-        -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"responde solo: ok\"}],\"max_tokens\":8}" 2>/dev/null)
-    if [ "$STATUS" = "200" ] && grep -q '"choices"' "$TMP/serve-chat.txt"; then
-        pass "serve: un chat real atraviesa el proxy"
-    else
-        fail "serve: un chat real atraviesa el proxy" "HTTP $STATUS: $(head -c 200 "$TMP/serve-chat.txt")"
-    fi
-
-    sleep 0.3
-    if curl -s -m 5 "http://127.0.0.1:$SERVE_PORT/sessions" | python3 -c '
-import json, sys
-try:
-    session = json.load(sys.stdin)["sessions"][0]
-except Exception:
-    raise SystemExit("no session recorded")
-assert session["turns"] >= 1, session
-usage = session.get("usage") or {}
-assert usage.get("prompt_tokens"), session
-print("ok")
-' 2>/dev/null | grep -q ok; then
-        pass "serve: /sessions registra el turno con usage real"
-    else
-        fail "serve: /sessions registra el turno con usage real" "$(curl -s -m 5 "http://127.0.0.1:$SERVE_PORT/sessions" | head -c 300)"
-    fi
-
-    if [ -s "$SESSIONS_LOG" ]; then
-        pass "serve: el JSONL de sesiones recibe el turno"
-    else
-        fail "serve: el JSONL de sesiones recibe el turno" "log vacio"
-    fi
-else
-    skip "serve: chat real a traves del proxy (sin modelo determinado)"
-fi
-kill "$SERVE_PID" 2>/dev/null
 
 printf '\n=== resultado e2e real: %d ok, %d fallo(s)\n' "$PASS" "$FAIL"
 [ -n "$FAILED" ] && printf 'fallaron:%s\n' "$FAILED"

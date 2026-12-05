@@ -1,18 +1,16 @@
 //! omlx — a lightweight client for a local OMLX (MLX) model server.
 //!
-//! One binary, no runtime: `models`, `chat`, `serve`, `stats`, `config`,
-//! `doctor`, `setup`.
+//! One binary, no runtime: `models`, `chat`, `stats`, `config`, `doctor`,
+//! `setup`. It talks to the OMLX server on the server's own host, port and
+//! `/v1` path; the client opens no port of its own.
 
 mod catalog;
 mod chat;
-mod compact;
 mod config;
 mod config_cmd;
 mod doctor;
 mod http;
 mod models;
-mod serve;
-mod sessions;
 mod setup;
 mod stats;
 mod sse;
@@ -26,7 +24,6 @@ omlx — lightweight client for a local OMLX server
 
 usage:
     omlx-client chat [--model ID] [--system TEXT] [--no-stream] [--json] <prompt...>
-    omlx-client serve [--port N] [--sessions-log PATH] [--request-log PATH]
     omlx-client models [--status] [--json]
     omlx-client stats [--json] [--usage]
     omlx-client config [--json] [--show-key]
@@ -65,7 +62,6 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         "stats" => stats::run(rest),
         "setup" => setup::run(rest),
         "chat" => chat::run(rest),
-        "serve" => serve::run(rest),
         "config" => config_cmd::run(rest),
         "doctor" => doctor::run(rest),
         "-h" | "--help" | "help" => {
